@@ -1,0 +1,82 @@
+"use client";
+
+import Link from "next/link";
+import Image from "next/image";
+import { usePathname } from "next/navigation";
+
+const navItems = [
+  { label: "Dashboard", href: "/dashboard" },
+  { label: "Courses", href: "/dashboard/course/HE111" },
+  { label: "Profile", href: "/profile" },
+];
+
+export default function Navbar() {
+  const pathname = usePathname();
+
+  return (
+    <header className="sticky top-0 z-50 h-14 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+      <div className="mx-auto flex h-full max-w-7xl items-center justify-between px-6">
+        {/* Brand */}
+        <Link href="/" className="flex items-center gap-2.5 group">
+          <Image
+            src="/icon.jpg"
+            alt="Blueberry"
+            width={30}
+            height={30}
+            className="rounded-full ring-1 ring-slate-200"
+          />
+          <div className="flex items-baseline gap-2">
+            <span className="text-[15px] font-semibold tracking-tight text-slate-900">
+              Blueberry
+            </span>
+            <span className="rounded bg-[#00205B]/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#00205B]">
+              USNA
+            </span>
+          </div>
+        </Link>
+
+        {/* Navigation Links */}
+        <nav className="flex items-center gap-1">
+          {navItems.map((item) => {
+            const isActive =
+              pathname === item.href ||
+              (item.href !== "/dashboard" && pathname.startsWith(item.href));
+
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                  isActive
+                    ? "bg-slate-100 text-[#00205B]"
+                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
+              >
+                {item.label}
+              </Link>
+            );
+          })}
+        </nav>
+
+        {/* Right Utility */}
+        <div className="flex items-center gap-3">
+          {pathname === "/" ? (
+            <span className="text-xs font-medium text-slate-400">
+              AY 2026–27
+            </span>
+          ) : (
+            <Link
+              href="/profile"
+              className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 py-1 pl-1.5 pr-3 text-xs font-medium text-slate-700 hover:border-slate-300 transition"
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#00205B] text-[10px] font-semibold text-white">
+                PB
+              </span>
+              <span>m300438</span>
+            </Link>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}

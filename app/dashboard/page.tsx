@@ -1,0 +1,186 @@
+"use client";
+
+import Link from "next/link";
+import { useBlueberry } from "@/lib/store";
+import { calculateCourseGrade } from "@/lib/types";
+import { Clock, ChevronRight, BookOpen, AlertCircle, Calendar } from "lucide-react";
+
+export default function Dashboard() {
+  const { courses, username } = useBlueberry();
+
+  // 1. Calculate overall Semester QPR
+  let totalQualityPoints = 0;
+  let totalCredits = 0;
+
+  const coursesWithGrades = courses.map((course) => {
+    const grade = calculateCourseGrade(course);
+    if (grade.qprPoints !== null) {
+      totalQualityPoints += grade.qprPoints * course.credits;
+      totalCredits += course.credits;
+    }
+    return { ...course, grade };
+  });
+
+  const currentQPR = totalCredits > 0 ? (totalQualityPoints / totalCredits).toFixed(2) : "N/A";
+
+  // 2. Aggregate and sort all pending assignments across all courses
+  const upcomingAssignments = courses
+    .flatMap((c) =>
+      c.assignments
+        .filter((a) => a.status === "Pending")
+        .map((a) => ({ ...a, courseCode: c.code, courseColor: c.accentColor }))
+    )
+    .sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime())
+    .slice(0, 5); // Show next 5 due
+
+  return (
+    <main className="min-h-[calc(100vh-3.5rem)] bg-slate-50/50 py-8 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-7xl mx-auto space-y-8">
+        
+        {/* Header & QPR Overview */}
+        <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              Welcome back, {username}
+            </h1>
+            <p className="text-sm text-slate-500 mt-1">
+              Fall 2026 Academic Term
+            </p>
+          </div>
+          <div className="bg-white px-5 py-3 rounded-xl border border-slate-200 shadow-sm flex items-center gap-4">
+            <div>
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Term QPR</p>
+              <p className="text-2xl font-bold text-[#00205B]">{currentQPR}</p>
+            </div>
+            <div className="h-10 w-px bg-slate-200"></div>
+            <div>
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Credits</p>
+              <p className="text-2xl font-bold text-slate-700">{totalCredits}</p>
+            </div>
+          </div>
+        </header>
+
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-8">
+          
+          {/* Left Column: Course Cards (Takes up 2 columns) */}
+          <section className="xl:col-span-2">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-semibold text-slate-800">Your Courses</h2>
+              <Link href="/dashboard/course/HE111" className="text-sm font-medium text-[#00205B] hover:underline flex items-center">
+                View All <ChevronRight className="w-4 h-4 ml-0.5" />
+              </Link>
+            </div>
+            
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {coursesWithGrades.map((course) => (
+                <Link 
+                  key={course.id}
+                  href={`/dashboard/course/${course.code}`}
+                  className="group flex flex-col bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden hover:shadow-md hover:border-slate-300 transition-all"
+                >
+                  {/* Card Header (Google Classroom Style) */}
+                  <div 
+                    className="h-28 p-5 relative overflow-hidden text-white"
+                    style={{ backgroundColor: course.accentColor }}
+                  >
+                    <div className="absolute top-0 right-0 p-4 opacity-20 group-hover:scale-110 group-hover:opacity-30 transition-all duration-500">
+                      <BookOpen className="w-16 h-16" />
+                    </div>
+                    <div className="relative z-10 flex justify-between items-start">
+                      <div>
+                        <h3 className="text-xl font-bold tracking-tight mb-1 truncate pr-4">{course.name}</h3>
+                        <p className="text-sm font-medium text-white/90">{course.section}</p>
+                      </div>
+                    </div>
+                  </div>
+                  
+                  {/* Card Body */}
+                  <div className="p-5 flex-1 flex flex-col justify-between bg-white">
+                    <div className="flex justify-between items-start mb-4">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900">{course.code}</p>
+                        <p className="text-xs text-slate-500 mt-0.5">{course.instructor}</p>
+                      </div>
+                      
+                      {/* Live Grade Display */}
+                      <div className="text-right">
+                        {course.grade.percentage !== null ? (
+                          <>
+                            <p className="text-lg font-bold text-slate-900">{course.grade.percentage}%</p>
+                            <p className={`text-xs font-bold px-1.5 py-0.5 rounded inline-block mt-1 ${
+                              course.grade.letter === 'A' ? 'bg-green-100 text-green-800' :
+                              course.grade.letter === 'B' ? 'bg-blue-100 text-blue-800' :
+                              'bg-amber-100 text-amber-800'
+                            }`}>
+                              Grade: {course.grade.letter}
+                            </p>
+                          </>
+                        ) : (
+                          <span className="text-xs font-medium text-slate-400 bg-slate-100 px-2 py-1 rounded">No Grades</span>
+                        )}
+                      </div>
+                    </div>
+                    
+                    <div className="flex items-center gap-1.5 text-xs text-slate-500 border-t border-slate-100 pt-3">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>{course.schedule}</span>
+                      <span className="mx-1">•</span>
+                      <span>{course.room}</span>
+                    </div>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </section>
+
+          {/* Right Column: Master Deadlines List */}
+          <aside>
+            <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-6 sticky top-20">
+              <div className="flex items-center gap-2 mb-6">
+                <AlertCircle className="w-5 h-5 text-amber-500" />
+                <h2 className="text-lg font-semibold text-slate-800">Upcoming Deadlines</h2>
+              </div>
+              
+              {upcomingAssignments.length > 0 ? (
+                <div className="space-y-5">
+                  {upcomingAssignments.map((assignment) => (
+                    <div key={assignment.id} className="group flex gap-3">
+                      <div className="mt-1 flex-shrink-0">
+                        <div 
+                          className="w-3 h-3 rounded-full shadow-sm" 
+                          style={{ backgroundColor: assignment.courseColor }}
+                        />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 truncate group-hover:text-[#00205B] transition-colors">
+                          {assignment.title}
+                        </p>
+                        <div className="flex items-center justify-between mt-1">
+                          <p className="text-xs font-medium text-slate-500">{assignment.courseCode}</p>
+                          <div className="flex items-center gap-1 text-xs font-semibold text-red-600 bg-red-50 px-2 py-0.5 rounded">
+                            <Calendar className="w-3 h-3" />
+                            {new Date(assignment.dueDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                            {assignment.dueTime && ` • ${assignment.dueTime}`}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-center py-8">
+                  <p className="text-sm text-slate-500">You're all caught up!</p>
+                </div>
+              )}
+              
+              <button className="w-full mt-6 py-2.5 text-sm font-semibold text-[#00205B] bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors">
+                Open Calendar
+              </button>
+            </div>
+          </aside>
+
+        </div>
+      </div>
+    </main>
+  );
+}

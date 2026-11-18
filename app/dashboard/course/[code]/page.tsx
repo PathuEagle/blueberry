@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import AssignmentsToolbar from "@/components/course/AssignmentsToolbar";
 import { useParams } from "next/navigation";
 import { useBlueberry } from "@/lib/store";
 import { Assignment, calculateCourseGrade } from "@/lib/types";
@@ -44,6 +45,11 @@ export default function CourseWorkspacePage() {
 
   const [activeTab, setActiveTab] = useState<TabId>("stream");
   const [announcementText, setAnnouncementText] = useState("");
+
+  // Filtering & Sorting State for Classwork
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [sortBy, setSortBy] = useState("dueDate");
 
   // Edit Course Modal State
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -119,7 +125,6 @@ export default function CourseWorkspacePage() {
       name: editName,
       credits: Number(editCredits) || 3,
     });
-    // In a fully expanded system we can also sync code, instructor, room, section
     setIsEditModalOpen(false);
   };
 
@@ -416,6 +421,13 @@ export default function CourseWorkspacePage() {
               </button>
             </div>
 
+            {/* Assignments Toolbar */}
+            <AssignmentsToolbar
+              onSearchChange={setSearchQuery}
+              onStatusFilterChange={setStatusFilter}
+              onSortChange={setSortBy}
+            />
+
             {showAddForm && (
               <form
                 onSubmit={handleCreateAssignment}
@@ -507,9 +519,35 @@ export default function CourseWorkspacePage() {
             {/* Category Sections */}
             <div className="space-y-6">
               {course.categories.map((category) => {
-                const items = course.assignments.filter(
+                let items = course.assignments.filter(
                   (a) => a.categoryId === category.id
                 );
+
+                if (searchQuery.trim()) {
+                  items = items.filter((a) =>
+                    a.title.toLowerCase().includes(searchQuery.toLowerCase())
+                  );
+                }
+
+                if (statusFilter !== "ALL") {
+                  items = items.filter((a) => a.status === statusFilter);
+                }
+
+                items.sort((a, b) => {
+                  if (sortBy === "dueDate") {
+                    return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
+                  } else if (sortBy === "points") {
+                    return b.pointsPossible - a.pointsPossible;
+                  } else if (sortBy === "title") {
+                    return a.title.localeCompare(b.title);
+                  }
+                  return 0;
+                });
+
+                if (items.length === 0 && (searchQuery || statusFilter !== "ALL")) {
+                  return null;
+                }
+
                 return (
                   <div
                     key={category.id}
@@ -602,7 +640,7 @@ export default function CourseWorkspacePage() {
                       </ul>
                     ) : (
                       <p className="px-5 py-4 text-xs text-slate-400">
-                        No assignments in this category yet.
+                        No assignments match your filter.
                       </p>
                     )}
                   </div>

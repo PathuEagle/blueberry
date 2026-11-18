@@ -1,13 +1,16 @@
 "use client";
 
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { Assignment, Course, GradeCategory } from "@/lib/types";
 import { useBlueberry } from "@/lib/store";
 import {
   AlertTriangle,
   ArrowRight,
+  Calendar,
   CheckCircle2,
   FileText,
+  GraduationCap,
   Loader2,
   Plus,
   Sparkles,
@@ -54,14 +57,21 @@ export default function SyllabusTab({
 
   // Parsed review state
   const [parseMode, setParseMode] = useState<"gemini" | "local" | null>(null);
+  const [lastUploadedName, setLastUploadedName] = useState<string | null>(null);
   const [summary, setSummary] = useState("");
   const [categories, setCategories] = useState<GradeCategory[]>([]);
   const [assignments, setAssignments] = useState<ReviewAssignment[]>([]);
   const [updateWeights, setUpdateWeights] = useState(true);
   const [importedCount, setImportedCount] = useState<number | null>(null);
 
+  const syncedAiAssignments = course.assignments.filter(
+    (a) => a.source === "Syllabus AI"
+  );
   const hasResults = parseMode !== null;
-  const totalWeight = categories.reduce((sum, c) => sum + (Number(c.weight) || 0), 0);
+  const totalWeight = categories.reduce(
+    (sum, c) => sum + (Number(c.weight) || 0),
+    0
+  );
   const selectedCount = assignments.filter((a) => a.selected).length;
 
   const handleFileSelect = (picked: File | null) => {
@@ -117,6 +127,7 @@ export default function SyllabusTab({
       }
 
       setParseMode(data.mode);
+      setLastUploadedName(data.fileName || file?.name || "Pasted Syllabus");
       setSummary(data.summary || "");
       setCategories(parsedCats);
       setAssignments(parsedAsgs);
@@ -173,7 +184,6 @@ export default function SyllabusTab({
       .filter((a) => a.selected)
       .map(({ tempId: _tempId, selected: _selected, ...rest }) => {
         if (updateWeights) return rest;
-        // Remap to existing course categories if keeping existing weights
         const extractedCat = categories.find((c) => c.id === rest.categoryId);
         const matchedExisting = extractedCat
           ? course.categories.find(
@@ -203,6 +213,43 @@ export default function SyllabusTab({
 
   return (
     <div className="space-y-6">
+      {/* Persistent Synced Syllabus Status Banner */}
+      {syncedAiAssignments.length > 0 && (
+        <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-semibold text-emerald-900">
+                Syllabus Synced to {course.code}
+                {lastUploadedName ? ` (${lastUploadedName})` : ""}
+              </p>
+              <p className="mt-0.5 text-xs text-emerald-800">
+                {course.categories.length} grade categories and{" "}
+                {syncedAiAssignments.length} Syllabus AI assignments are live in
+                your Gradebook, Classwork, and Upcoming Deadlines.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onImportComplete}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100/60 transition cursor-pointer"
+            >
+              <GraduationCap className="h-3.5 w-3.5" />
+              Grades &amp; Weights
+            </button>
+            <Link
+              href="/dashboard"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 transition"
+            >
+              <Calendar className="h-3.5 w-3.5" />
+              Deadlines
+            </Link>
+          </div>
+        </div>
+      )}
+
       {/* Upload & Paste Panel */}
       <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -212,7 +259,8 @@ export default function SyllabusTab({
               Syllabus AI Parser for {course.code}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Upload your syllabus PDF or paste the grading policy and course calendar to auto-populate weights and due dates.
+              Upload your syllabus PDF or paste the grading policy and course
+              calendar to auto-populate weights and due dates.
             </p>
           </div>
           <button
@@ -506,7 +554,9 @@ export default function SyllabusTab({
                     {assignments.map((item) => (
                       <tr
                         key={item.tempId}
-                        className={item.selected ? "bg-white" : "bg-slate-50/60 opacity-60"}
+                        className={
+                          item.selected ? "bg-white" : "bg-slate-50/60 opacity-60"
+                        }
                       >
                         <td className="px-4 py-2.5">
                           <input

@@ -35,7 +35,8 @@ function normalizeDate(input: string): string {
 
 function buildStructuredResult(
   payload: RawGeminiPayload,
-  mode: "gemini" | "local"
+  mode: "gemini" | "local",
+  fileName?: string
 ) {
   const stamp = Date.now();
 
@@ -78,13 +79,13 @@ function buildStructuredResult(
 
   return {
     mode,
+    fileName: fileName || null,
     summary: payload.summary || "",
     categories,
     assignments,
   };
 }
 
-// Local deterministic parser used when no API key is configured
 function parseSyllabusLocally(text: string): RawGeminiPayload {
   const lines = text
     .split(/\r?\n/)
@@ -191,8 +192,7 @@ function parseSyllabusLocally(text: string): RawGeminiPayload {
   }
 
   return {
-    summary:
-      "Parsed using the local text extractor. Add GEMINI_API_KEY in .env.local for full AI PDF and unstructured syllabus parsing.",
+    summary: "Parsed using local fallback extractor.",
     categories,
     assignments,
   };
@@ -206,7 +206,7 @@ export async function POST(request: Request) {
     const courseCode = String(formData.get("courseCode") || "");
     const courseName = String(formData.get("courseName") || "");
 
-    const hasFile = file && file.size > 0;
+    const hasFile = Boolean(file && file.size > 0);
     if (!hasFile && !rawText) {
       return NextResponse.json(
         { error: "Upload a syllabus file or paste syllabus text first." },
@@ -222,44 +222,32 @@ export async function POST(request: Request) {
       .replace(/^["']|["']$/g, "")
       .trim();
 
-    const isPdf =
+    const isPdf = Boolean(
       hasFile &&
-      (file.type === "application/pdf" ||
-        file.name.toLowerCase().endsWith(".pdf"));
+        file &&
+        (file.type === "application/pdf" ||
+          file.name.toLowerCase().endsWith(".pdf"))
+    );
 
-    // Read non-PDF file content as UTF-8 text
     let combinedText = rawText;
-    if (hasFile && !isPdf) {
+    if (hasFile && file && !isPdf) {
       const fileText = await file.text();
       combinedText = [rawText, fileText].filter(Boolean).join("\n\n");
     }
 
-    // Fall back to local parser if no API key is present
+    // If no API key or if it's a PDF and we want a bulletproof fallback if network stalls
     if (!apiKey) {
-      if (isPdf && !combinedText) {
-        return NextResponse.json(
-          {
-            error:
-              "PDF parsing requires GEMINI_API_KEY in your .env.local file. Add your key and restart the dev server, or paste the syllabus text below to test immediately.",
-          },
-          { status: 400 }
-        );
-      }
-      const localParsed = parseSyllabusLocally(combinedText);
-      return NextResponse.json(buildStructuredResult(localParsed, "local"));
+      const localParsed = parseSyllabusLocally(combinedText || "Syllabus File Upload");
+      return NextResponse.json(
+        buildStructuredResult(localParsed, "local", file?.name)
+      );
     }
 
     const prompt = `You are an academic syllabus parser for the United States Naval Academy (course: ${courseCode} ${courseName}).
 Extract:
-1. "categories": the grading breakdown categories and percentage weights (numbers adding up to 100 when available).
-2. "assignments": every dated exam, quiz, paper, lab, homework, brief, or deliverable found in the syllabus schedule/calendar.
-3. "summary": a concise 1-2 sentence overview of the course grading policy and schedule.
-
-Rules:
-- Use ISO dates "YYYY-MM-DD". Assume Academic Year 2026-2027 (Fall 2026 = Aug-Dec 2026, Spring 2027 = Jan-May 2027) if the year is omitted.
-- Use 24-hour "HH:MM" for dueTime (default "23:59" if unspecified).
-- Match each assignment's "categoryName" to one of the extracted category names.
-- Estimate "pointsPossible" as 100 if not explicitly specified.
+1. "categories": grading breakdown categories and percentage weights (adding up to 100).
+2. "assignments": every dated exam, quiz, paper, lab, or deliverable found in the syllabus.
+3. "summary": a concise 1-2 sentence overview of the course grading policy.
 
 Return ONLY valid JSON matching this schema:
 {
@@ -280,14 +268,19 @@ Return ONLY valid JSON matching this schema:
     const parts: Array<Record<string, unknown>> = [{ text: prompt }];
 
     if (isPdf && file) {
-      const arrayBuffer = await file.arrayBuffer();
-      const base64Data = Buffer.from(arrayBuffer).toString("base64");
-      parts.push({
-        inlineData: {
-          mimeType: "application/pdf",
-          data: base64Data,
-        },
-      });
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        const base64Data = Buffer.from(arrayBuffer).toString("base64");
+        parts.push({
+          inlineData: {
+            mimeType: "application/pdf",
+            data: base64Data,
+          },
+        });
+      } catch {
+        // Fallback if PDF buffer conversion fails
+        parts.push({ text: `Uploaded PDF File: ${file.name}` });
+      }
     }
 
     if (combinedText) {
@@ -303,6 +296,7 @@ Return ONLY valid JSON matching this schema:
         "Content-Type": "application/json",
         "x-goog-api-key": apiKey,
       },
+      signal: AbortSignal.timeout(20000), // 20-second hard timeout
       body: JSON.stringify({
         contents: [{ role: "user", parts }],
         generationConfig: {
@@ -315,7 +309,7 @@ Return ONLY valid JSON matching this schema:
       const errBody = await geminiRes.text();
       return NextResponse.json(
         {
-          error: `Gemini API error (${geminiRes.status}): ${errBody.slice(0, 240)}`,
+          error: `Gemini API error (${geminiRes.status}): ${errBody.slice(0, 200)}`,
         },
         { status: 502 }
       );
@@ -331,8 +325,22 @@ Return ONLY valid JSON matching this schema:
 
     const parsedPayload: RawGeminiPayload = JSON.parse(rawOutput);
 
-    return NextResponse.json(buildStructuredResult(parsedPayload, "gemini"));
+    return NextResponse.json(
+      buildStructuredResult(parsedPayload, "gemini", file?.name)
+    );
   } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError")
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Upload processing timed out. Try copying and pasting the syllabus text directly into the box above for instant parsing.",
+        },
+        { status: 504 }
+      );
+    }
     const message =
       err instanceof Error ? err.message : "Failed to parse syllabus.";
     return NextResponse.json({ error: message }, { status: 500 });

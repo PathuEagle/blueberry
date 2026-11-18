@@ -66,9 +66,11 @@ function buildStructuredResult(
       title: String(a.title).trim(),
       categoryId: findCategoryId(a.categoryName),
       dueDate: normalizeDate(String(a.dueDate || "")),
-      dueTime: a.dueTime && /^\d{2}:\d{2}$/.test(a.dueTime) ? a.dueTime : "23:59",
+      dueTime:
+        a.dueTime && /^\d{2}:\d{2}$/.test(a.dueTime) ? a.dueTime : "23:59",
       pointsEarned: null,
-      pointsPossible: Number(a.pointsPossible) > 0 ? Number(a.pointsPossible) : 100,
+      pointsPossible:
+        Number(a.pointsPossible) > 0 ? Number(a.pointsPossible) : 100,
       status: "Pending",
       description: a.description ? String(a.description).trim() : undefined,
       source: "Syllabus AI",
@@ -82,7 +84,7 @@ function buildStructuredResult(
   };
 }
 
-// Local deterministic parser used when GEMINI_API_KEY is not configured yet
+// Local deterministic parser used when no API key is configured
 function parseSyllabusLocally(text: string): RawGeminiPayload {
   const lines = text
     .split(/\r?\n/)
@@ -129,7 +131,9 @@ function parseSyllabusLocally(text: string): RawGeminiPayload {
       if (found) return found.name;
     }
     if (/paper|essay|memo|report|project/i.test(lower)) {
-      const found = categories.find((c) => /paper|essay|project|case/i.test(c.name));
+      const found = categories.find((c) =>
+        /paper|essay|project|case/i.test(c.name)
+      );
       if (found) return found.name;
     }
     if (/quiz/i.test(lower)) {
@@ -166,7 +170,7 @@ function parseSyllabusLocally(text: string): RawGeminiPayload {
     const ptsMatch = line.match(/(\d+)\s*(?:pts|points)/i);
     const pointsPossible = ptsMatch ? Number(ptsMatch[1]) : 100;
 
-    let cleanTitle = line
+    const cleanTitle = line
       .replace(isoRegex, "")
       .replace(monthRegex, "")
       .replace(slashRegex, "")
@@ -210,10 +214,16 @@ export async function POST(request: Request) {
       );
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = (
+      process.env.GEMINI_API_KEY ||
+      process.env.GOOGLE_API_KEY ||
+      ""
+    ).trim();
+
     const isPdf =
       hasFile &&
-      (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
+      (file.type === "application/pdf" ||
+        file.name.toLowerCase().endsWith(".pdf"));
 
     // Read non-PDF file content as UTF-8 text
     let combinedText = rawText;
@@ -222,7 +232,7 @@ export async function POST(request: Request) {
       combinedText = [rawText, fileText].filter(Boolean).join("\n\n");
     }
 
-    // If no Gemini API key is configured yet, fall back cleanly
+    // Fall back to local parser if no API key is present
     if (!apiKey) {
       if (isPdf && !combinedText) {
         return NextResponse.json(
@@ -237,7 +247,6 @@ export async function POST(request: Request) {
       return NextResponse.json(buildStructuredResult(localParsed, "local"));
     }
 
-    // Build Gemini multimodal request
     const prompt = `You are an academic syllabus parser for the United States Naval Academy (course: ${courseCode} ${courseName}).
 Extract:
 1. "categories": the grading breakdown categories and percentage weights (numbers adding up to 100 when available).
@@ -283,32 +292,42 @@ Return ONLY valid JSON matching this schema:
       parts.push({ text: `SYLLABUS CONTENT:\n${combinedText}` });
     }
 
-    const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: "application/json",
-          },
-        }),
-      }
-    );
+    const isVertexKey = apiKey.startsWith("AQ.");
+    const encodedKey = encodeURIComponent(apiKey);
+    const endpoint = isVertexKey
+      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodedKey}`
+      : `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodedKey}`;
+
+    const geminiRes = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts }],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
 
     if (!geminiRes.ok) {
       const errBody = await geminiRes.text();
       return NextResponse.json(
-        { error: `Gemini API error (${geminiRes.status}): ${errBody.slice(0, 200)}` },
+        {
+          error: `Gemini API error (${geminiRes.status}): ${errBody.slice(0, 240)}`,
+        },
         { status: 502 }
       );
     }
 
     const geminiJson = await geminiRes.json();
-    const rawOutput =
-      geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+    const rawOutput = String(
+      geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "{}"
+    )
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+
     const parsedPayload: RawGeminiPayload = JSON.parse(rawOutput);
 
     return NextResponse.json(buildStructuredResult(parsedPayload, "gemini"));

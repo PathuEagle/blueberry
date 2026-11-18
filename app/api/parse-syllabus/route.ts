@@ -232,6 +232,17 @@ export async function POST(request: Request) {
     const courseCode = String(formData.get("courseCode") || "");
     const courseName = String(formData.get("courseName") || "");
 
+    // Prevent users from accidentally pasting raw PDF source code into the text area
+    if (rawText.startsWith("%PDF-") || rawText.includes("obj << /Type /Catalog")) {
+      return NextResponse.json(
+        {
+          error:
+            "It looks like you pasted raw PDF code into the text box. Please use the drag-and-drop file upload area above to upload your syllabus PDF, or paste plain text instead.",
+        },
+        { status: 400 }
+      );
+    }
+
     const hasFile = Boolean(file && file.size > 0);
     if (!hasFile && !rawText) {
       return NextResponse.json(
@@ -380,7 +391,7 @@ Return ONLY valid JSON matching this schema:
     return NextResponse.json(
       buildStructuredResult(parsedPayload, "gemini", file?.name)
     );
- } catch (err) {
+  } catch (err) {
     if (
       err instanceof Error &&
       (err.name === "TimeoutError" || err.name === "AbortError")

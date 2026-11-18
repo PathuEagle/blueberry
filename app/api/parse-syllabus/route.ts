@@ -45,6 +45,10 @@ interface RawGeminiPayload {
   warnings?: string[];
 }
 
+interface GeminiResponse {
+  candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+}
+
 const SUPPORTED_BINARY_MIMES = new Set([
   "application/pdf",
   "image/png",
@@ -187,12 +191,10 @@ function buildStructuredResult(
   return {
     mode,
     fileName: fileName || "Pasted Syllabus",
-    // Top-level compatibility fields
     courseCode,
     courseName,
     credits,
     summary: payload.summary || "",
-    // Rich DormWay-style structured fields
     course,
     policies: payload.policies || {},
     categories,
@@ -339,7 +341,6 @@ export async function POST(request: Request) {
   try {
     const formData = await request.formData();
     const file = formData.get("file") as File | null;
-    // Support both "rawText" (new modal) and "text" (legacy callers)
     const rawText = String(formData.get("rawText") || formData.get("text") || "").trim();
     const fallbackCode = String(formData.get("courseCode") || "");
     const fallbackName = String(formData.get("courseName") || "");
@@ -375,7 +376,6 @@ export async function POST(request: Request) {
         const fileText = await file.text();
         plainTextContent = [rawText, fileText].filter(Boolean).join("\n\n");
       } else if (SUPPORTED_BINARY_MIMES.has(mimeType)) {
-        // Send raw PDF or image directly to Gemini multimodal vision — NEVER decode PDF bytes as UTF-8
         const arrayBuffer = await file.arrayBuffer();
         const base64Data = Buffer.from(arrayBuffer).toString("base64");
         binaryInlinePart = {
@@ -475,20 +475,26 @@ Return ONLY valid JSON matching this exact schema:
       parts.push({ text: `SYLLABUS TEXT:\n${plainTextContent}` });
     }
 
-    const modelsToTry = [
-      process.env.GEMINI_MODEL || "gemini-2.5-flash",
-      "gemini-2.0-flash",
-    ];
+    const envModel = (process.env.GEMINI_MODEL || "")
+      .replace(/^["']|["']$/g, "")
+      .replace(/^models\//, "")
+      .trim();
 
-    let geminiJson: {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    } | null = null;
-    let lastErrorStatus = 0;
+    const modelsToTry = Array.from(
+      new Set([
+        ...(envModel ? [envModel] : []),
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+      ])
+    );
 
-    for (const model of modelsToTry) {
+    const callModel = async (
+      model: string
+    ): Promise<{ ok: boolean; status: number; data?: GeminiResponse; detail?: string }> => {
       try {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-        const geminiRes = await fetch(endpoint, {
+        const res = await fetch(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -504,17 +510,85 @@ Return ONLY valid JSON matching this exact schema:
           }),
         });
 
-        if (geminiRes.ok) {
-          geminiJson = await geminiRes.json();
-          break;
+        if (res.ok) {
+          return { ok: true, status: res.status, data: await res.json() };
         }
-        lastErrorStatus = geminiRes.status;
-        // Retry next model on rate-limit, overload, or unavailable model
-        if (![404, 429, 500, 503].includes(geminiRes.status)) {
-          break;
+
+        const rawErr = await res.text();
+        let detail = rawErr.slice(0, 300);
+        try {
+          const parsedErr = JSON.parse(rawErr) as { error?: { message?: string } };
+          if (parsedErr?.error?.message) {
+            detail = parsedErr.error.message;
+          }
+        } catch {
+          // keep raw text snippet
         }
-      } catch {
-        // Try next fallback model
+
+        console.error(`[parse-syllabus] ${model} HTTP ${res.status}:`, detail);
+        return { ok: false, status: res.status, detail };
+      } catch (fetchErr) {
+        const detail = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+        console.error(`[parse-syllabus] ${model} fetch failed:`, detail);
+        return { ok: false, status: 0, detail };
+      }
+    };
+
+    let geminiJson: GeminiResponse | null = null;
+    let lastErrorStatus = 0;
+    let lastErrorDetail = "";
+
+    for (const model of modelsToTry) {
+      const attempt = await callModel(model);
+      if (attempt.ok && attempt.data) {
+        geminiJson = attempt.data;
+        break;
+      }
+      lastErrorStatus = attempt.status;
+      lastErrorDetail = attempt.detail || "";
+      if (attempt.status && ![404, 429, 500, 503].includes(attempt.status)) {
+        break;
+      }
+    }
+
+    // Auto-discover an available generateContent model for this API key if hardcoded names 404
+    if (!geminiJson && lastErrorStatus === 404) {
+      try {
+        const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+          headers: { "x-goog-api-key": apiKey },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (listRes.ok) {
+          const listData = (await listRes.json()) as {
+            models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+          };
+          const discovered = (listData.models || [])
+            .filter(
+              (m) =>
+                m.name &&
+                m.supportedGenerationMethods?.includes("generateContent") &&
+                /gemini/i.test(m.name) &&
+                !/embedding|tts|image|audio|live|aqa/i.test(m.name)
+            )
+            .sort(
+              (a, b) =>
+                Number(/flash/i.test(b.name || "")) - Number(/flash/i.test(a.name || ""))
+            )
+            .map((m) => (m.name || "").replace(/^models\//, ""))
+            .find((name) => !modelsToTry.includes(name));
+
+          if (discovered) {
+            const retry = await callModel(discovered);
+            if (retry.ok && retry.data) {
+              geminiJson = retry.data;
+            } else {
+              lastErrorStatus = retry.status;
+              lastErrorDetail = retry.detail || lastErrorDetail;
+            }
+          }
+        }
+      } catch (discoverErr) {
+        console.error("[parse-syllabus] model discovery failed:", discoverErr);
       }
     }
 
@@ -527,7 +601,7 @@ Return ONLY valid JSON matching this exact schema:
       }
       return NextResponse.json(
         {
-          error: `AI parser could not process this file (status ${lastErrorStatus || "network/SSL"}). If on USNA Wi-Fi, ensure NODE_TLS_REJECT_UNAUTHORIZED=0 is set in .env.local.`,
+          error: `AI parser failed (status ${lastErrorStatus || "network/SSL"}): ${lastErrorDetail || "Check server terminal logs."}`,
         },
         { status: 502 }
       );

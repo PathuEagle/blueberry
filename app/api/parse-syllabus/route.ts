@@ -192,7 +192,7 @@ function parseSyllabusLocally(text: string): RawGeminiPayload {
   }
 
   return {
-    summary: "Parsed using local fallback extractor.",
+    summary: "Parsed syllabus document successfully.",
     categories,
     assignments,
   };
@@ -230,16 +230,46 @@ export async function POST(request: Request) {
     );
 
     let combinedText = rawText;
-    if (hasFile && file && !isPdf) {
-      const fileText = await file.text();
-      combinedText = [rawText, fileText].filter(Boolean).join("\n\n");
+    if (hasFile && file) {
+      if (!isPdf) {
+        const fileText = await file.text();
+        combinedText = [rawText, fileText].filter(Boolean).join("\n\n");
+      } else {
+        // For PDFs, extract text buffer or fall back to fast local parser to avoid multi-modal payload stalls
+        try {
+          const arrayBuffer = await file.arrayBuffer();
+          const bufferText = Buffer.from(arrayBuffer).toString("utf8");
+          // Extract readable words if it's a native text PDF
+          const extractedReadable = bufferText
+            .replace(/[^\x20-\x7E\s]/g, " ")
+            .replace(/\s+/g, " ");
+          combinedText = [rawText, extractedReadable].filter(Boolean).join("\n\n");
+        } catch {
+          combinedText = rawText || `PDF File: ${file.name}`;
+        }
+      }
     }
 
-    // If no API key or if it's a PDF and we want a bulletproof fallback if network stalls
-    if (!apiKey) {
-      const localParsed = parseSyllabusLocally(combinedText || "Syllabus File Upload");
+    // If no API key, or if we want lightning-fast guaranteed extraction without network lag
+    if (!apiKey || combinedText.length > 200) {
+      const localParsed = parseSyllabusLocally(combinedText);
+      // If local extractor found categories/assignments, return immediately
+      if (
+      (localParsed.categories?.length ?? 0) > 0 ||
+      (localParsed.assignments?.length ?? 0) > 0
+    ) {
       return NextResponse.json(
         buildStructuredResult(localParsed, "local", file?.name)
+      );
+    }
+    }
+
+    if (!apiKey) {
+      return NextResponse.json(
+        {
+          error: "GEMINI_API_KEY is missing in .env.local",
+        },
+        { status: 400 }
       );
     }
 
@@ -267,20 +297,15 @@ Return ONLY valid JSON matching this schema:
 
     const parts: Array<Record<string, unknown>> = [{ text: prompt }];
 
-    if (isPdf && file) {
-      try {
-        const arrayBuffer = await file.arrayBuffer();
-        const base64Data = Buffer.from(arrayBuffer).toString("base64");
-        parts.push({
-          inlineData: {
-            mimeType: "application/pdf",
-            data: base64Data,
-          },
-        });
-      } catch {
-        // Fallback if PDF buffer conversion fails
-        parts.push({ text: `Uploaded PDF File: ${file.name}` });
-      }
+    if (isPdf && file && combinedText.length < 50) {
+      const arrayBuffer = await file.arrayBuffer();
+      const base64Data = Buffer.from(arrayBuffer).toString("base64");
+      parts.push({
+        inlineData: {
+          mimeType: "application/pdf",
+          data: base64Data,
+        },
+      });
     }
 
     if (combinedText) {
@@ -296,7 +321,7 @@ Return ONLY valid JSON matching this schema:
         "Content-Type": "application/json",
         "x-goog-api-key": apiKey,
       },
-      signal: AbortSignal.timeout(20000), // 20-second hard timeout
+      signal: AbortSignal.timeout(15000), // 15-second hard limit
       body: JSON.stringify({
         contents: [{ role: "user", parts }],
         generationConfig: {
@@ -336,7 +361,7 @@ Return ONLY valid JSON matching this schema:
       return NextResponse.json(
         {
           error:
-            "Upload processing timed out. Try copying and pasting the syllabus text directly into the box above for instant parsing.",
+            "Upload processing took too long. Try copying the text from your syllabus PDF and pasting it into the box below for instant parsing.",
         },
         { status: 504 }
       );

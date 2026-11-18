@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { useBlueberry } from "@/lib/store";
 import { Assignment, calculateCourseGrade } from "@/lib/types";
 import GradesTab from "@/components/course/GradesTab";
+import SyllabusTab from "@/components/course/SyllabusTab";
 import {
   ArrowLeft,
   Calendar,
@@ -574,19 +575,12 @@ export default function CourseWorkspacePage() {
         {/* TAB 3: GRADES & WHAT-IF */}
         {activeTab === "grades" && <GradesTab course={course} />}
 
-        {/* TAB 4: SYLLABUS AI (Wired up in Step 4) */}
+        {/* TAB 4: SYLLABUS AI */}
         {activeTab === "syllabus" && (
-          <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-xs">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[#00205B]/10 text-[#00205B]">
-              <Sparkles className="h-6 w-6" />
-            </div>
-            <h2 className="mt-4 text-lg font-semibold text-slate-900">
-              AI Syllabus Parser
-            </h2>
-            <p className="mx-auto mt-1.5 max-w-md text-sm text-slate-500">
-              Ready for Step 4: upload a PDF or paste your syllabus text to automatically extract grade weights, assignment dates, and exam schedules into {course.code}.
-            </p>
-          </div>
+          <SyllabusTab
+            course={course}
+            onImportComplete={() => setActiveTab("grades")}
+          />
         )}
       </div>
     </main>

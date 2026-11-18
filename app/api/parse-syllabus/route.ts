@@ -218,7 +218,9 @@ export async function POST(request: Request) {
       process.env.GEMINI_API_KEY ||
       process.env.GOOGLE_API_KEY ||
       ""
-    ).trim();
+    )
+      .replace(/^["']|["']$/g, "")
+      .trim();
 
     const isPdf =
       hasFile &&
@@ -292,19 +294,18 @@ Return ONLY valid JSON matching this schema:
       parts.push({ text: `SYLLABUS CONTENT:\n${combinedText}` });
     }
 
-    const isVertexKey = apiKey.startsWith("AQ.");
-    const encodedKey = encodeURIComponent(apiKey);
-    const endpoint = isVertexKey
-      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodedKey}`
-      : `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodedKey}`;
+    const endpoint =
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
 
     const geminiRes = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
       body: JSON.stringify({
         contents: [{ role: "user", parts }],
         generationConfig: {
-          temperature: 0.1,
           responseMimeType: "application/json",
         },
       }),

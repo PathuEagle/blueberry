@@ -3,7 +3,13 @@ export interface GradeScaleEntry {
   minPercent: number;
   qpr: number;
 }
-
+export interface UserProfile {
+  email: string;
+  name: string;
+  alpha: string; // e.g., "m300438"
+  company?: string;
+  token?: string;
+}
 export const DEFAULT_GRADE_SCALE: GradeScaleEntry[] = [
   { letter: "A", minPercent: 93, qpr: 4.0 },
   { letter: "A-", minPercent: 90, qpr: 3.7 },

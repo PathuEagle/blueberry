@@ -1,9 +1,12 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { Course, Assignment, GradeCategory, GradeScaleEntry, DEFAULT_GRADE_SCALE } from "./types";
+import { Course, Assignment, GradeCategory, GradeScaleEntry, DEFAULT_GRADE_SCALE, UserProfile } from "./types";
 
 interface BlueberryContextType {
+  user: UserProfile | null;
+  login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  logout: () => void;
   username: string;
   setUsername: (name: string) => void;
   courses: Course[];
@@ -23,191 +26,86 @@ interface BlueberryContextType {
   updateCourseMetadata: (courseCode: string, updates: { name?: string; credits?: number; gradeScale?: GradeScaleEntry[] }) => void;
 }
 
-const INITIAL_COURSES: Course[] = [
-  {
-    id: "c-1",
-    code: "HE111",
-    name: "Naval History",
-    section: "Sec 1002",
-    instructor: "Prof. J. Smith",
-    schedule: "MWF 0755–0845",
-    room: "Sampson 204",
-    credits: 3,
-    accentColor: "#00205B",
-    syllabusSummary: "Comprehensive study of naval warfare history from ancient maritime empires to modern carrier strike groups.",
-    gradeScale: DEFAULT_GRADE_SCALE,
-    syncSource: "Manual",
-    categories: [
-      { id: "cat-1", name: "Exams", weight: 40 },
-      { id: "cat-2", name: "Papers", weight: 35 },
-      { id: "cat-3", name: "Quizzes", weight: 15 },
-      { id: "cat-4", name: "Participation", weight: 10 },
-    ],
-    assignments: [
-      {
-        id: "asg-1",
-        title: "Derna Expedition Research Paper",
-        categoryId: "cat-2",
-        dueDate: "2026-11-20",
-        dueTime: "23:59",
-        pointsEarned: 92,
-        pointsPossible: 100,
-        status: "Graded",
-        source: "Manual",
-      },
-      {
-        id: "asg-2",
-        title: "Midshipman Tactical Brief",
-        categoryId: "cat-1",
-        dueDate: "2026-11-28",
-        dueTime: "17:00",
-        pointsEarned: null,
-        pointsPossible: 100,
-        status: "Pending",
-        source: "Manual",
-      },
-    ],
-    announcements: [
-      {
-        id: "ann-1",
-        author: "Prof. J. Smith",
-        date: "Nov 15, 2026",
-        content: "Review chapters 8 through 12 for the upcoming tactical brief exam.",
-      },
-    ],
-  },
-  {
-    id: "c-2",
-    code: "SY110",
-    name: "Cybersecurity I",
-    section: "Sec 204",
-    instructor: "CDR M. Davis",
-    schedule: "TR 0900–1015",
-    room: "Hopper Hall 312",
-    credits: 3,
-    accentColor: "#1E3A8A",
-    syllabusSummary: "Foundational networking, packet analysis, Linux command-line defense, and exploit mitigation.",
-    gradeScale: DEFAULT_GRADE_SCALE,
-    syncSource: "Google Classroom",
-    categories: [
-      { id: "sy-1", name: "Labs", weight: 50 },
-      { id: "sy-2", name: "CTF Challenges", weight: 30 },
-      { id: "sy-3", name: "Final Exam", weight: 20 },
-    ],
-    assignments: [
-      {
-        id: "sy-asg-1",
-        title: "Lab 11: Network Recon & Nmap",
-        categoryId: "sy-1",
-        dueDate: "2026-11-22",
-        dueTime: "23:59",
-        pointsEarned: 95,
-        pointsPossible: 100,
-        status: "Graded",
-        source: "Google Classroom",
-      },
-      {
-        id: "sy-asg-2",
-        title: "CTF Capture: Buffer Overflow",
-        categoryId: "sy-2",
-        dueDate: "2026-12-02",
-        dueTime: "23:59",
-        pointsEarned: null,
-        pointsPossible: 100,
-        status: "Pending",
-        source: "Google Classroom",
-      },
-    ],
-    announcements: [],
-  },
-  {
-    id: "c-3",
-    code: "NL310",
-    name: "Naval Leadership",
-    section: "Sec 03",
-    instructor: "CAPT R. Vance",
-    schedule: "MWF 1100–1150",
-    room: "Bancroft Hall 1420",
-    credits: 2,
-    accentColor: "#0F172A",
-    syllabusSummary: "Ethics, character development, and junior officer command responsibilities in the Fleet.",
-    gradeScale: DEFAULT_GRADE_SCALE,
-    syncSource: "Blackboard",
-    categories: [
-      { id: "nl-1", name: "Case Studies", weight: 50 },
-      { id: "nl-2", name: "Command Essay", weight: 30 },
-      { id: "nl-3", name: "Class Standing", weight: 20 },
-    ],
-    assignments: [
-      {
-        id: "nl-asg-1",
-        title: "Ethical Dilemma Memo",
-        categoryId: "nl-1",
-        dueDate: "2026-11-25",
-        dueTime: "16:00",
-        pointsEarned: null,
-        pointsPossible: 100,
-        status: "Pending",
-        source: "Blackboard",
-      },
-    ],
-    announcements: [],
-  },
-  {
-    id: "c-4",
-    code: "SM221",
-    name: "Calculus III",
-    section: "Sec 41",
-    instructor: "Dr. A. Turing",
-    schedule: "TR 1300–1415",
-    room: "Chauvenet Hall 208",
-    credits: 4,
-    accentColor: "#334155",
-    syllabusSummary: "Multivariable calculus, vector-valued functions, partial derivatives, and multiple integrals.",
-    gradeScale: DEFAULT_GRADE_SCALE,
-    syncSource: "Google Classroom",
-    categories: [
-      { id: "sm-1", name: "Problem Sets", weight: 30 },
-      { id: "sm-2", name: "Midterms", weight: 40 },
-      { id: "sm-3", name: "Final Exam", weight: 30 },
-    ],
-    assignments: [
-      {
-        id: "sm-asg-1",
-        title: "Problem Set 8: Stokes Theorem",
-        categoryId: "sm-1",
-        dueDate: "2026-11-19",
-        dueTime: "23:59",
-        pointsEarned: 88,
-        pointsPossible: 100,
-        status: "Graded",
-        source: "Google Classroom",
-      },
-    ],
-    announcements: [],
-  },
-];
+const INITIAL_COURSES: Course[] = [];
 
 const BlueberryContext = createContext<BlueberryContextType | undefined>(undefined);
 
 export function BlueberryProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<UserProfile | null>(() => {
+    if (typeof window !== "undefined") {
+      const savedUser = localStorage.getItem("blueberry_user");
+      if (savedUser) {
+        try { return JSON.parse(savedUser); } catch { return null; }
+      }
+    }
+    // Default active session for Pavan Bengeri
+    return {
+      email: "m300438@usna.edu",
+      name: "Pavan Bengeri",
+      alpha: "300438",
+      company: "21rd Company",
+    };
+  });
+
   const [username, setUsername] = useState("Pavan Bengeri");
   const [courses, setCourses] = useState<Course[]>(INITIAL_COURSES);
 
+  // Load user-specific courses when session changes
   useEffect(() => {
-    const saved = localStorage.getItem("blueberry_courses_v2");
-    if (saved) {
-      try {
-        setCourses(JSON.parse(saved));
-      } catch (e) {
-        console.error("Failed to parse saved courses", e);
+    if (user) {
+      localStorage.setItem("blueberry_user", JSON.stringify(user));
+      setUsername(user.name);
+      const saved = localStorage.getItem(`blueberry_courses_v2_${user.alpha}`);
+      if (saved) {
+        try {
+          setCourses(JSON.parse(saved));
+        } catch (e) {
+          console.error("Failed to parse saved courses", e);
+        }
+      } else {
+        setCourses(INITIAL_COURSES);
       }
+    } else {
+      localStorage.removeItem("blueberry_user");
+      setCourses([]);
     }
-  }, []);
+  }, [user]);
 
+  // Save courses per user Alpha
   useEffect(() => {
-    localStorage.setItem("blueberry_courses_v2", JSON.stringify(courses));
-  }, [courses]);
+    if (user) {
+      localStorage.setItem(`blueberry_courses_v2_${user.alpha}`, JSON.stringify(courses));
+    }
+  }, [courses, user]);
+
+  const login = async (email: string, password: string): Promise<{ success: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail.endsWith("@usna.edu") && !cleanEmail.endsWith("@midn.usna.edu")) {
+      return { success: false, error: "Please enter a valid USNA email address (e.g. mXXXXXX@usna.edu)." };
+    }
+    if (!password || password.length < 4) {
+      return { success: false, error: "Invalid password." };
+    }
+
+    const match = cleanEmail.match(/m?(\d{6})/);
+    const alpha = match ? match[1] : "300438";
+    const name = cleanEmail.includes("pavan") ? "Pavan Bengeri" : "Midshipman";
+
+    const profile: UserProfile = {
+      email: cleanEmail,
+      name,
+      alpha,
+      token: `usna-auth-${Date.now()}`,
+    };
+
+    setUser(profile);
+    return { success: true };
+  };
+
+  const logout = () => {
+    setUser(null);
+    localStorage.removeItem("blueberry_user");
+  };
 
   const updateAssignment = (courseCode: string, assignmentId: string, updates: Partial<Assignment>) => {
     setCourses((prev) =>
@@ -286,7 +184,6 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     setCourses((prev) => {
       const existingIdx = prev.findIndex((c) => c.code.toUpperCase() === courseCode.toUpperCase());
       if (existingIdx >= 0) {
-        // Update existing course with new categories, scale, assignments
         const target = prev[existingIdx];
         const updatedCourse: Course = {
           ...target,
@@ -301,7 +198,6 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
         copy[existingIdx] = updatedCourse;
         return copy;
       } else {
-        // Create new course from syllabus upload!
         const newCourse: Course = {
           id: `course-${stamp}`,
           code: courseCode.toUpperCase(),
@@ -343,6 +239,9 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
   return (
     <BlueberryContext.Provider
       value={{
+        user,
+        login,
+        logout,
         username,
         setUsername,
         courses,

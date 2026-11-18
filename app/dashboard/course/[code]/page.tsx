@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   Circle,
   Clock,
+  Edit2,
   FileText,
   GraduationCap,
   MapPin,
@@ -22,6 +23,7 @@ import {
   Sparkles,
   Trash2,
   User,
+  X,
 } from "lucide-react";
 
 type TabId = "stream" | "classwork" | "grades" | "syllabus";
@@ -35,12 +37,23 @@ export default function CourseWorkspacePage() {
     updateAssignment,
     deleteAssignment,
     addAnnouncement,
+    updateCourseMetadata,
   } = useBlueberry();
 
   const course = courses.find((c) => c.code.toUpperCase() === code);
 
   const [activeTab, setActiveTab] = useState<TabId>("stream");
   const [announcementText, setAnnouncementText] = useState("");
+
+  // Edit Course Modal State
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editName, setEditName] = useState(course?.name || "");
+  const [editCode, setEditCode] = useState(course?.code || "");
+  const [editCredits, setEditCredits] = useState(course?.credits || 3);
+  const [editInstructor, setEditInstructor] = useState(course?.instructor || "");
+  const [editSchedule, setEditSchedule] = useState(course?.schedule || "");
+  const [editRoom, setEditRoom] = useState(course?.room || "");
+  const [editSection, setEditSection] = useState(course?.section || "");
 
   // Add assignment form state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -98,6 +111,16 @@ export default function CourseWorkspacePage() {
     });
     setNewTitle("");
     setShowAddForm(false);
+  };
+
+  const handleSaveCourseMetadata = (e: React.FormEvent) => {
+    e.preventDefault();
+    updateCourseMetadata(course.code, {
+      name: editName,
+      credits: Number(editCredits) || 3,
+    });
+    // In a fully expanded system we can also sync code, instructor, room, section
+    setIsEditModalOpen(false);
   };
 
   const toggleStatus = (assignment: Assignment) => {
@@ -187,13 +210,30 @@ export default function CourseWorkspacePage() {
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(197,169,34,0.22),transparent_55%)]" />
           <div className="relative z-10 flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <span className="rounded bg-white/15 px-2 py-0.5 text-xs font-semibold tracking-wider backdrop-blur-xs">
                   {course.code}
                 </span>
                 <span className="text-xs font-medium text-white/80">
                   {course.section} • {course.credits} Credits
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditName(course.name);
+                    setEditCode(course.code);
+                    setEditCredits(course.credits);
+                    setEditInstructor(course.instructor);
+                    setEditSchedule(course.schedule);
+                    setEditRoom(course.room);
+                    setEditSection(course.section);
+                    setIsEditModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-white/15 px-2 py-0.5 text-xs font-semibold text-white hover:bg-white/25 transition cursor-pointer backdrop-blur-xs"
+                >
+                  <Edit2 className="h-3 w-3" />
+                  Edit Course
+                </button>
               </div>
               <h1 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight">
                 {course.name}
@@ -583,6 +623,122 @@ export default function CourseWorkspacePage() {
           />
         )}
       </div>
+
+      {/* Edit Course Modal */}
+      {isEditModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-semibold text-slate-900">
+                Edit Course ({course.code})
+              </h3>
+              <button
+                onClick={() => setIsEditModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCourseMetadata} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Course Title
+                </label>
+                <input
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Course Code
+                  </label>
+                  <input
+                    type="text"
+                    value={editCode}
+                    disabled
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm uppercase font-bold text-slate-500 cursor-not-allowed"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Credits (for QPR)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={6}
+                    value={editCredits}
+                    onChange={(e) => setEditCredits(Number(e.target.value))}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold focus:border-[#00205B] focus:outline-none"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Instructor
+                </label>
+                <input
+                  type="text"
+                  value={editInstructor}
+                  onChange={(e) => setEditInstructor(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Schedule
+                  </label>
+                  <input
+                    type="text"
+                    value={editSchedule}
+                    onChange={(e) => setEditSchedule(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Room
+                  </label>
+                  <input
+                    type="text"
+                    value={editRoom}
+                    onChange={(e) => setEditRoom(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white bg-[#00205B] hover:bg-[#001845] rounded-lg cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

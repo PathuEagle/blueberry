@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { Assignment, Course, GradeCategory, GradeScaleEntry } from "@/lib/types";
 import { useBlueberry } from "@/lib/store";
+import { syncCourseAssignmentsToCalendar } from "@/lib/gcal-sync";
 import {
   AlertTriangle,
   ArrowRight,
@@ -63,6 +64,10 @@ export default function SyllabusTab({
   const [isDragging, setIsDragging] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Sync state
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
   // Parsed review state
   const [parseMode, setParseMode] = useState<"gemini" | "local" | null>(null);
@@ -206,6 +211,20 @@ export default function SyllabusTab({
     setImportedCount(toImport.length);
   };
 
+  const handleGoogleCalendarSync = async () => {
+    setIsSyncing(true);
+    setSyncMessage(null);
+    try {
+      const aiAssignments = course.assignments.filter((a) => a.source === "Syllabus AI");
+      const result = await syncCourseAssignmentsToCalendar(course, aiAssignments);
+      setSyncMessage(`Successfully synced ${result.success} events to Google Calendar!`);
+    } catch {
+      setSyncMessage("Failed to sync some events to Google Calendar.");
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   const activeCategoryOptions =
     updateWeights && categories.length > 0 ? categories : course.categories;
 
@@ -225,7 +244,25 @@ export default function SyllabusTab({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleGoogleCalendarSync}
+              disabled={isSyncing}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#00205B] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#001845] transition cursor-pointer disabled:opacity-50 shadow-xs"
+            >
+              {isSyncing ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Syncing...
+                </>
+              ) : (
+                <>
+                  <Calendar className="h-3.5 w-3.5" />
+                  Sync to Google Calendar
+                </>
+              )}
+            </button>
             <button
               type="button"
               onClick={onImportComplete}
@@ -242,6 +279,12 @@ export default function SyllabusTab({
               Deadlines
             </Link>
           </div>
+        </div>
+      )}
+
+      {syncMessage && (
+        <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 text-xs font-medium text-blue-800">
+          {syncMessage}
         </div>
       )}
 

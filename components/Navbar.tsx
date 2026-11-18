@@ -1,8 +1,10 @@
 "use client";
 
+import { Suspense } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
+import { useBlueberry } from "@/lib/store";
 
 const navItems = [
   { label: "Dashboard", href: "/dashboard" },
@@ -10,8 +12,9 @@ const navItems = [
   { label: "Profile", href: "/profile" },
 ];
 
-export default function Navbar() {
+function NavbarContent() {
   const pathname = usePathname();
+  const { username } = useBlueberry();
 
   return (
     <header className="sticky top-0 z-50 h-14 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
@@ -72,11 +75,34 @@ export default function Navbar() {
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#00205B] text-[10px] font-semibold text-white">
                 PB
               </span>
-              <span>m300438</span>
+              <span>{username}</span>
             </Link>
           )}
         </div>
       </div>
     </header>
+  );
+}
+
+function NavbarFallback() {
+  return (
+    <header className="sticky top-0 z-50 h-14 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+      <div className="mx-auto flex h-full max-w-7xl items-center justify-between px-6">
+        <div className="flex items-center gap-2.5">
+          <div className="h-[30px] w-[30px] rounded-full bg-slate-200" />
+          <span className="text-[15px] font-semibold tracking-tight text-slate-900">
+            Blueberry
+          </span>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+export default function Navbar() {
+  return (
+    <Suspense fallback={<NavbarFallback />}>
+      <NavbarContent />
+    </Suspense>
   );
 }

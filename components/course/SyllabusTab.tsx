@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import Link from "next/link";
-import { Assignment, Course, GradeCategory } from "@/lib/types";
+import { Assignment, Course, GradeCategory, GradeScaleEntry } from "@/lib/types";
 import { useBlueberry } from "@/lib/store";
 import {
   AlertTriangle,
@@ -29,18 +29,27 @@ type ReviewAssignment = Omit<Assignment, "id"> & {
   selected: boolean;
 };
 
-const SAMPLE_SYLLABUS = `COURSE POLICY & GRADING BREAKDOWN
+const SAMPLE_SYLLABUS = `COURSE: EE301 - Signals and Systems (3 Credits)
+GRADING POLICY & BREAKDOWN
 Exams: 40%
-Research Papers: 35%
-Reading Quizzes: 15%
-Participation: 10%
+Homework & Quizzes: 30%
+Final Project: 30%
 
-FALL 2026 SCHEDULE & DELIVERABLES
-- Reading Quiz 4: Naval Tactics — Nov 25, 2026 (20 pts)
-- Derna Expedition Peer Review Draft — Nov 30, 2026 (50 pts)
-- Reading Quiz 5: War of 1812 — Dec 4, 2026 (20 pts)
-- Final Research Paper Submission — Dec 9, 2026 (100 pts)
-- Comprehensive Final Exam — Dec 14, 2026 (100 pts)`;
+LETTER GRADE SCALE
+A: 93% (4.0)
+A-: 90% (3.7)
+B+: 87% (3.4)
+B: 83% (3.0)
+B-: 80% (2.7)
+C+: 77% (2.4)
+C: 73% (2.0)
+D: 60% (1.0)
+F: <60% (0.0)
+
+SCHEDULE & DELIVERABLES
+- Homework 1: Fourier Transforms — Dec 1, 2026 (50 pts)
+- Midterm Examination — Dec 8, 2026 (100 pts)
+- Final Project Submission — Dec 15, 2026 (100 pts)`;
 
 export default function SyllabusTab({
   course,
@@ -58,9 +67,13 @@ export default function SyllabusTab({
   // Parsed review state
   const [parseMode, setParseMode] = useState<"gemini" | "local" | null>(null);
   const [lastUploadedName, setLastUploadedName] = useState<string | null>(null);
+  const [extractedCode, setExtractedCode] = useState(course.code);
+  const [extractedName, setExtractedName] = useState(course.name);
+  const [extractedCredits, setExtractedCredits] = useState(course.credits);
   const [summary, setSummary] = useState("");
   const [categories, setCategories] = useState<GradeCategory[]>([]);
   const [assignments, setAssignments] = useState<ReviewAssignment[]>([]);
+  const [gradeScale, setGradeScale] = useState<GradeScaleEntry[]>(course.gradeScale);
   const [updateWeights, setUpdateWeights] = useState(true);
   const [importedCount, setImportedCount] = useState<number | null>(null);
 
@@ -108,6 +121,13 @@ export default function SyllabusTab({
         throw new Error(data.error || "Could not parse syllabus.");
       }
 
+      if (data.courseCode) setExtractedCode(data.courseCode);
+      if (data.courseName) setExtractedName(data.courseName);
+      if (data.credits) setExtractedCredits(data.credits);
+      if (data.gradeScale && data.gradeScale.length > 0) {
+        setGradeScale(data.gradeScale);
+      }
+
       const parsedCats: GradeCategory[] = Array.isArray(data.categories)
         ? data.categories
         : [];
@@ -118,13 +138,6 @@ export default function SyllabusTab({
             selected: true,
           }))
         : [];
-
-      if (parsedCats.length === 0 && parsedAsgs.length === 0) {
-        setError(
-          "No grade weights or dated assignments were detected. Try pasting the grading policy and schedule sections directly."
-        );
-        return;
-      }
 
       setParseMode(data.mode);
       setLastUploadedName(data.fileName || file?.name || "Pasted Syllabus");
@@ -178,32 +191,17 @@ export default function SyllabusTab({
   };
 
   const handleImport = () => {
-    const activeCats = updateWeights ? categories : course.categories;
-
     const toImport: Omit<Assignment, "id">[] = assignments
       .filter((a) => a.selected)
-      .map(({ tempId: _tempId, selected: _selected, ...rest }) => {
-        if (updateWeights) return rest;
-        const extractedCat = categories.find((c) => c.id === rest.categoryId);
-        const matchedExisting = extractedCat
-          ? course.categories.find(
-              (ec) =>
-                ec.name.toLowerCase() === extractedCat.name.toLowerCase() ||
-                ec.name
-                  .toLowerCase()
-                  .includes(extractedCat.name.toLowerCase().split(" ")[0])
-            )
-          : undefined;
-        return {
-          ...rest,
-          categoryId: matchedExisting?.id || activeCats[0]?.id || "",
-        };
-      });
+      .map(({ tempId: _tempId, selected: _selected, ...rest }) => rest);
 
     importSyllabusData(
-      course.code,
-      updateWeights && categories.length > 0 ? categories : [],
-      toImport
+      extractedCode,
+      updateWeights && categories.length > 0 ? categories : course.categories,
+      toImport,
+      gradeScale,
+      extractedName,
+      extractedCredits
     );
     setImportedCount(toImport.length);
   };
@@ -213,7 +211,6 @@ export default function SyllabusTab({
 
   return (
     <div className="space-y-6">
-      {/* Persistent Synced Syllabus Status Banner */}
       {syncedAiAssignments.length > 0 && (
         <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
@@ -224,9 +221,7 @@ export default function SyllabusTab({
                 {lastUploadedName ? ` (${lastUploadedName})` : ""}
               </p>
               <p className="mt-0.5 text-xs text-emerald-800">
-                {course.categories.length} grade categories and{" "}
-                {syncedAiAssignments.length} Syllabus AI assignments are live in
-                your Gradebook, Classwork, and Upcoming Deadlines.
+                {course.categories.length} grade categories, custom grading scale, and {syncedAiAssignments.length} assignments are live across QPR and deadlines.
               </p>
             </div>
           </div>
@@ -237,7 +232,7 @@ export default function SyllabusTab({
               className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100/60 transition cursor-pointer"
             >
               <GraduationCap className="h-3.5 w-3.5" />
-              Grades &amp; Weights
+              Grades &amp; Scale
             </button>
             <Link
               href="/dashboard"
@@ -256,11 +251,10 @@ export default function SyllabusTab({
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-[#C5A922]" />
-              Syllabus AI Parser for {course.code}
+              Syllabus AI Parser &amp; Class Importer
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Upload your syllabus PDF or paste the grading policy and course
-              calendar to auto-populate weights and due dates.
+              Upload any course syllabus PDF or paste text to auto-create courses, extract custom grading scales, credit weights, and assignment dates.
             </p>
           </div>
           <button
@@ -348,14 +342,14 @@ export default function SyllabusTab({
             htmlFor="syllabus-text"
             className="block text-xs font-medium text-slate-700 mb-1.5"
           >
-            Or paste syllabus text (grading weights &amp; schedule)
+            Or paste syllabus text (grading scale, weights &amp; schedule)
           </label>
           <textarea
             id="syllabus-text"
             rows={5}
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
-            placeholder="Paste your course grading breakdown (e.g., Exams: 40%, Labs: 35%) and assignment due dates..."
+            placeholder="Paste grading scale, course title, weights, and due dates..."
             className="w-full rounded-lg border border-slate-200 bg-slate-50/50 p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#00205B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00205B]/15 transition"
           />
         </div>
@@ -377,12 +371,12 @@ export default function SyllabusTab({
             {isParsing ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                Extracting weights &amp; dates...
+                Analyzing Syllabus...
               </>
             ) : (
               <>
                 <Sparkles className="h-4 w-4" />
-                Analyze Syllabus
+                Extract Course Details
               </>
             )}
           </button>
@@ -392,58 +386,59 @@ export default function SyllabusTab({
       {/* Review & Import Results */}
       {hasResults && (
         <div className="space-y-6">
-          {/* Status Banner */}
-          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span
-                  className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                    parseMode === "gemini"
-                      ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
-                      : "bg-amber-50 text-amber-800 ring-1 ring-amber-200"
-                  }`}
-                >
-                  {parseMode === "gemini"
-                    ? "Gemini AI Extraction"
-                    : "Local Text Parser"}
-                </span>
-                <span className="text-xs text-slate-500">
-                  Found {categories.length} categories &amp; {assignments.length}{" "}
-                  dated items
-                </span>
-              </div>
-              {summary && (
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  {summary}
-                </p>
-              )}
+          {/* Editable Course Metadata */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Extracted Course Details (Editable)
+              </h3>
+              <span className="text-xs text-slate-500">
+                Mode: {parseMode === "gemini" ? "Gemini AI" : "Local Parser"}
+              </span>
             </div>
 
-            {importedCount !== null ? (
-              <div className="flex items-center gap-3 shrink-0">
-                <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">
-                  <CheckCircle2 className="h-4 w-4" />
-                  Imported {importedCount} items
-                </span>
-                <button
-                  type="button"
-                  onClick={onImportComplete}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#00205B] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#001845] transition cursor-pointer"
-                >
-                  View in Grades
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Course Code
+                </label>
+                <input
+                  type="text"
+                  value={extractedCode}
+                  onChange={(e) => setExtractedCode(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold uppercase"
+                />
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={handleImport}
-                disabled={selectedCount === 0 && !updateWeights}
-                className="shrink-0 inline-flex items-center gap-2 rounded-lg bg-[#00205B] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#001845] disabled:opacity-50 transition cursor-pointer"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                Import {selectedCount} Items into {course.code}
-              </button>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Course Name
+                </label>
+                <input
+                  type="text"
+                  value={extractedName}
+                  onChange={(e) => setExtractedName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Credits (for QPR)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={6}
+                  value={extractedCredits}
+                  onChange={(e) => setExtractedCredits(Number(e.target.value) || 3)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold"
+                />
+              </div>
+            </div>
+
+            {summary && (
+              <p className="text-xs text-slate-600 bg-slate-50 p-3 rounded-lg border border-slate-200">
+                {summary}
+              </p>
             )}
           </div>
 
@@ -465,25 +460,14 @@ export default function SyllabusTab({
                     Total: {totalWeight}%
                   </span>
                 </div>
-                <div className="flex items-center gap-4">
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={updateWeights}
-                      onChange={(e) => setUpdateWeights(e.target.checked)}
-                      className="rounded border-slate-300 text-[#00205B] focus:ring-[#00205B]"
-                    />
-                    Apply weights to {course.code}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={addCategoryRow}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#00205B] hover:underline cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Add
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={addCategoryRow}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#00205B] hover:underline cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Category
+                </button>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -526,7 +510,7 @@ export default function SyllabusTab({
             </div>
           )}
 
-          {/* Extracted Assignments & Deadlines Table */}
+          {/* Extracted Assignments Table */}
           {assignments.length > 0 && (
             <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
               <div className="border-b border-slate-200 px-5 py-3.5 flex items-center justify-between">
@@ -641,6 +625,36 @@ export default function SyllabusTab({
               </div>
             </div>
           )}
+
+          {/* Import Final Action Button */}
+          <div className="flex justify-end pt-2">
+            {importedCount !== null ? (
+              <div className="flex items-center gap-3">
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-700">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Successfully Imported {importedCount} items into {extractedCode}!
+                </span>
+                <button
+                  type="button"
+                  onClick={onImportComplete}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#00205B] px-4 py-2.5 text-xs font-medium text-white hover:bg-[#001845] transition cursor-pointer"
+                >
+                  View in Grades
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleImport}
+                disabled={selectedCount === 0 && categories.length === 0}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#00205B] px-6 py-3 text-sm font-semibold text-white hover:bg-[#001845] disabled:opacity-50 transition cursor-pointer shadow-sm"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                Save &amp; Import Course ({extractedCode} - {extractedName})
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

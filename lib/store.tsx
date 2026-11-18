@@ -1,451 +1,358 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
-import { Announcement, Assignment, Course, GradeCategory } from "./types";
+import React, { createContext, useContext, useEffect, useState } from "react";
+import { Course, Assignment, GradeCategory, GradeScaleEntry, DEFAULT_GRADE_SCALE } from "./types";
 
-const STORAGE_KEY = "blueberry_workspace_v1";
+interface BlueberryContextType {
+  username: string;
+  setUsername: (name: string) => void;
+  courses: Course[];
+  updateAssignment: (courseCode: string, assignmentId: string, updates: Partial<Assignment>) => void;
+  addAssignment: (courseCode: string, assignment: Omit<Assignment, "id">) => void;
+  deleteAssignment: (courseCode: string, assignmentId: string) => void;
+  addAnnouncement: (courseCode: string, content: string) => void;
+  importSyllabusData: (
+    courseCode: string,
+    categories: GradeCategory[],
+    assignments: Omit<Assignment, "id">[],
+    gradeScale?: GradeScaleEntry[],
+    newCourseName?: string,
+    credits?: number
+  ) => void;
+  addNewCourse: (course: Omit<Course, "id">) => void;
+  updateCourseMetadata: (courseCode: string, updates: { name?: string; credits?: number; gradeScale?: GradeScaleEntry[] }) => void;
+}
 
-export const INITIAL_COURSES: Course[] = [
+const INITIAL_COURSES: Course[] = [
   {
-    id: "course-he111",
+    id: "c-1",
     code: "HE111",
     name: "Naval History",
     section: "Sec 1002",
     instructor: "Prof. J. Smith",
-    room: "Sampson 204",
     schedule: "MWF 0755–0845",
+    room: "Sampson 204",
     credits: 3,
     accentColor: "#00205B",
-    syllabusSummary:
-      "Examines American naval heritage from the Age of Sail through early expeditionary operations, including the First Barbary War and the Derna campaign.",
+    syllabusSummary: "Comprehensive study of naval warfare history from ancient maritime empires to modern carrier strike groups.",
+    gradeScale: DEFAULT_GRADE_SCALE,
+    syncSource: "Manual",
     categories: [
-      { id: "he-exams", name: "Exams", weight: 40 },
-      { id: "he-papers", name: "Research Papers", weight: 35 },
-      { id: "he-quizzes", name: "Reading Quizzes", weight: 15 },
-      { id: "he-part", name: "Participation", weight: 10 },
+      { id: "cat-1", name: "Exams", weight: 40 },
+      { id: "cat-2", name: "Papers", weight: 35 },
+      { id: "cat-3", name: "Quizzes", weight: 15 },
+      { id: "cat-4", name: "Participation", weight: 10 },
     ],
     assignments: [
       {
-        id: "he-a1",
-        title: "First Barbary War Source Quiz",
-        categoryId: "he-quizzes",
-        dueDate: "2026-10-05",
-        dueTime: "07:55",
-        pointsEarned: 19,
-        pointsPossible: 20,
-        status: "Graded",
-        source: "Blackboard",
-      },
-      {
-        id: "he-a2",
-        title: "Midterm Examination",
-        categoryId: "he-exams",
-        dueDate: "2026-10-21",
-        dueTime: "07:55",
-        pointsEarned: 33,
-        pointsPossible: 40,
-        status: "Graded",
-        source: "Blackboard",
-      },
-      {
-        id: "he-a3",
-        title: "Primary Source Analysis Memo",
-        categoryId: "he-papers",
-        dueDate: "2026-11-04",
+        id: "asg-1",
+        title: "Derna Expedition Research Paper",
+        categoryId: "cat-2",
+        dueDate: "2026-11-20",
         dueTime: "23:59",
-        pointsEarned: 96,
+        pointsEarned: 92,
         pointsPossible: 100,
         status: "Graded",
-        source: "Blackboard",
+        source: "Manual",
       },
       {
-        id: "he-a4",
-        title: "William Eaton & Derna Expedition Paper (Final)",
-        categoryId: "he-papers",
-        dueDate: "2026-11-23",
-        dueTime: "23:59",
+        id: "asg-2",
+        title: "Midshipman Tactical Brief",
+        categoryId: "cat-1",
+        dueDate: "2026-11-28",
+        dueTime: "17:00",
         pointsEarned: null,
         pointsPossible: 100,
         status: "Pending",
-        description: "15-page research paper with primary and secondary source citations.",
-        source: "Blackboard",
-      },
-      {
-        id: "he-a5",
-        title: "Final Examination",
-        categoryId: "he-exams",
-        dueDate: "2026-12-14",
-        dueTime: "08:00",
-        pointsEarned: null,
-        pointsPossible: 100,
-        status: "Pending",
-        source: "Blackboard",
+        source: "Manual",
       },
     ],
     announcements: [
       {
-        id: "he-ann-1",
+        id: "ann-1",
         author: "Prof. J. Smith",
-        date: "Nov 16, 2026",
-        content:
-          "Office hours are extended Thursday 1330–1530 in Sampson 204 for anyone reviewing final Derna paper drafts.",
-      },
-    ],
-  },
-  {
-    id: "course-sy110",
-    code: "SY110",
-    name: "Cyber Security I",
-    section: "Sec 3004",
-    instructor: "CDR T. Hayes",
-    room: "Hopper 312",
-    schedule: "MWF 1330–1420",
-    credits: 3,
-    accentColor: "#0F4C81",
-    syllabusSummary:
-      "Foundations of computing systems, Linux administration, network reconnaissance, vulnerability analysis, and defensive security.",
-    categories: [
-      { id: "sy-labs", name: "Labs", weight: 40 },
-      { id: "sy-exams", name: "Exams", weight: 40 },
-      { id: "sy-hw", name: "Homework", weight: 20 },
-    ],
-    assignments: [
-      {
-        id: "sy-a1",
-        title: "Lab 10: Packet Capture & Wireshark",
-        categoryId: "sy-labs",
-        dueDate: "2026-11-05",
-        dueTime: "23:59",
-        pointsEarned: 48,
-        pointsPossible: 50,
-        status: "Graded",
-        source: "Blackboard",
-      },
-      {
-        id: "sy-a2",
-        title: "Lab 11: Linux Exploitation & Persistence",
-        categoryId: "sy-labs",
-        dueDate: "2026-11-12",
-        dueTime: "23:59",
-        pointsEarned: 47,
-        pointsPossible: 50,
-        status: "Graded",
-        source: "Blackboard",
-      },
-      {
-        id: "sy-a3",
-        title: "6-Week Practicum Exam",
-        categoryId: "sy-exams",
-        dueDate: "2026-10-16",
-        dueTime: "13:30",
-        pointsEarned: 84,
-        pointsPossible: 100,
-        status: "Graded",
-        source: "Blackboard",
-      },
-      {
-        id: "sy-a4",
-        title: "Lab 12: Firewall Rules & Hardening",
-        categoryId: "sy-labs",
-        dueDate: "2026-11-20",
-        dueTime: "23:59",
-        pointsEarned: null,
-        pointsPossible: 50,
-        status: "Pending",
-        source: "Blackboard",
-      },
-    ],
-    announcements: [
-      {
-        id: "sy-ann-1",
-        author: "CDR T. Hayes",
-        date: "Nov 17, 2026",
-        content:
-          "VM snapshots for Lab 12 are live on the Hopper cyber range. Test your SSH keys before Friday.",
-      },
-    ],
-  },
-  {
-    id: "course-nl310",
-    code: "NL310",
-    name: "Leadership & Ethics",
-    section: "Sec 2001",
-    instructor: "CAPT R. Vance",
-    room: "Luce 108",
-    schedule: "TR 0955–1110",
-    credits: 3,
-    accentColor: "#1E3A5F",
-    syllabusSummary:
-      "Case-study examination of command responsibility, moral reasoning, and organizational leadership in naval operations.",
-    categories: [
-      { id: "nl-cases", name: "Case Analyses", weight: 45 },
-      { id: "nl-exams", name: "Exams", weight: 35 },
-      { id: "nl-briefs", name: "Oral Briefs", weight: 20 },
-    ],
-    assignments: [
-      {
-        id: "nl-a1",
-        title: "Case Study 1: Command Decision Making",
-        categoryId: "nl-cases",
-        dueDate: "2026-10-14",
-        dueTime: "09:55",
-        pointsEarned: 91,
-        pointsPossible: 100,
-        status: "Graded",
-        source: "Blackboard",
-      },
-      {
-        id: "nl-a2",
-        title: "Module 4 Ethical Reflection",
-        categoryId: "nl-cases",
-        dueDate: "2026-11-24",
-        dueTime: "09:55",
-        pointsEarned: null,
-        pointsPossible: 100,
-        status: "Pending",
-        source: "Blackboard",
-      },
-      {
-        id: "nl-a3",
-        title: "Company Leadership Oral Brief",
-        categoryId: "nl-briefs",
-        dueDate: "2026-12-03",
-        dueTime: "09:55",
-        pointsEarned: null,
-        pointsPossible: 50,
-        status: "Pending",
-        source: "Blackboard",
-      },
-    ],
-    announcements: [
-      {
-        id: "nl-ann-1",
-        author: "CAPT R. Vance",
         date: "Nov 15, 2026",
-        content:
-          "Bring hard copies of your Module 4 case brief outline to Tuesday's seminar.",
+        content: "Review chapters 8 through 12 for the upcoming tactical brief exam.",
       },
     ],
   },
   {
-    id: "course-sm221",
-    code: "SM221",
-    name: "Calculus III",
-    section: "Sec 4001",
-    instructor: "Prof. M. Alvarez",
-    room: "Chauvenet 115",
-    schedule: "MTWF 1055–1145",
-    credits: 4,
-    accentColor: "#334155",
-    syllabusSummary:
-      "Multivariable calculus including vector-valued functions, partial derivatives, multiple integrals, and vector fields.",
+    id: "c-2",
+    code: "SY110",
+    name: "Cybersecurity I",
+    section: "Sec 204",
+    instructor: "CDR M. Davis",
+    schedule: "TR 0900–1015",
+    room: "Hopper Hall 312",
+    credits: 3,
+    accentColor: "#1E3A8A",
+    syllabusSummary: "Foundational networking, packet analysis, Linux command-line defense, and exploit mitigation.",
+    gradeScale: DEFAULT_GRADE_SCALE,
+    syncSource: "Google Classroom",
     categories: [
-      { id: "sm-exams", name: "Unit Exams", weight: 50 },
-      { id: "sm-final", name: "Final Exam", weight: 30 },
-      { id: "sm-webassign", name: "WebAssign HW", weight: 20 },
+      { id: "sy-1", name: "Labs", weight: 50 },
+      { id: "sy-2", name: "CTF Challenges", weight: 30 },
+      { id: "sy-3", name: "Final Exam", weight: 20 },
     ],
     assignments: [
       {
-        id: "sm-a1",
-        title: "Unit 1 Exam: Vectors & Geometry",
-        categoryId: "sm-exams",
-        dueDate: "2026-09-25",
-        dueTime: "10:55",
-        pointsEarned: 88,
+        id: "sy-asg-1",
+        title: "Lab 11: Network Recon & Nmap",
+        categoryId: "sy-1",
+        dueDate: "2026-11-22",
+        dueTime: "23:59",
+        pointsEarned: 95,
         pointsPossible: 100,
         status: "Graded",
-        source: "Blackboard",
+        source: "Google Classroom",
       },
       {
-        id: "sm-a2",
-        title: "Unit 2 Exam: Partial Derivatives",
-        categoryId: "sm-exams",
-        dueDate: "2026-10-30",
-        dueTime: "10:55",
-        pointsEarned: 94,
-        pointsPossible: 100,
-        status: "Graded",
-        source: "Blackboard",
-      },
-      {
-        id: "sm-a3",
-        title: "WebAssign Set 11: Triple Integrals",
-        categoryId: "sm-webassign",
-        dueDate: "2026-11-20",
+        id: "sy-asg-2",
+        title: "CTF Capture: Buffer Overflow",
+        categoryId: "sy-2",
+        dueDate: "2026-12-02",
         dueTime: "23:59",
         pointsEarned: null,
-        pointsPossible: 25,
+        pointsPossible: 100,
+        status: "Pending",
+        source: "Google Classroom",
+      },
+    ],
+    announcements: [],
+  },
+  {
+    id: "c-3",
+    code: "NL310",
+    name: "Naval Leadership",
+    section: "Sec 03",
+    instructor: "CAPT R. Vance",
+    schedule: "MWF 1100–1150",
+    room: "Bancroft Hall 1420",
+    credits: 2,
+    accentColor: "#0F172A",
+    syllabusSummary: "Ethics, character development, and junior officer command responsibilities in the Fleet.",
+    gradeScale: DEFAULT_GRADE_SCALE,
+    syncSource: "Blackboard",
+    categories: [
+      { id: "nl-1", name: "Case Studies", weight: 50 },
+      { id: "nl-2", name: "Command Essay", weight: 30 },
+      { id: "nl-3", name: "Class Standing", weight: 20 },
+    ],
+    assignments: [
+      {
+        id: "nl-asg-1",
+        title: "Ethical Dilemma Memo",
+        categoryId: "nl-1",
+        dueDate: "2026-11-25",
+        dueTime: "16:00",
+        pointsEarned: null,
+        pointsPossible: 100,
         status: "Pending",
         source: "Blackboard",
       },
     ],
     announcements: [],
   },
+  {
+    id: "c-4",
+    code: "SM221",
+    name: "Calculus III",
+    section: "Sec 41",
+    instructor: "Dr. A. Turing",
+    schedule: "TR 1300–1415",
+    room: "Chauvenet Hall 208",
+    credits: 4,
+    accentColor: "#334155",
+    syllabusSummary: "Multivariable calculus, vector-valued functions, partial derivatives, and multiple integrals.",
+    gradeScale: DEFAULT_GRADE_SCALE,
+    syncSource: "Google Classroom",
+    categories: [
+      { id: "sm-1", name: "Problem Sets", weight: 30 },
+      { id: "sm-2", name: "Midterms", weight: 40 },
+      { id: "sm-3", name: "Final Exam", weight: 30 },
+    ],
+    assignments: [
+      {
+        id: "sm-asg-1",
+        title: "Problem Set 8: Stokes Theorem",
+        categoryId: "sm-1",
+        dueDate: "2026-11-19",
+        dueTime: "23:59",
+        pointsEarned: 88,
+        pointsPossible: 100,
+        status: "Graded",
+        source: "Google Classroom",
+      },
+    ],
+    announcements: [],
+  },
 ];
 
-interface BlueberryContextType {
-  courses: Course[];
-  username: string;
-  setUsername: (name: string) => void;
-  addAssignment: (courseCode: string, assignment: Omit<Assignment, "id">) => void;
-  updateAssignment: (
-    courseCode: string,
-    assignmentId: string,
-    updates: Partial<Assignment>
-  ) => void;
-  deleteAssignment: (courseCode: string, assignmentId: string) => void;
-  importSyllabusData: (
-    courseCode: string,
-    categories: GradeCategory[],
-    assignments: Omit<Assignment, "id">[]
-  ) => void;
-  addAnnouncement: (courseCode: string, content: string, author?: string) => void;
-  resetData: () => void;
-}
-
-const BlueberryContext = createContext<BlueberryContextType | null>(null);
+const BlueberryContext = createContext<BlueberryContextType | undefined>(undefined);
 
 export function BlueberryProvider({ children }: { children: React.ReactNode }) {
+  const [username, setUsername] = useState("Pavan Bengeri");
   const [courses, setCourses] = useState<Course[]>(INITIAL_COURSES);
-  const [username, setUsername] = useState<string>("m300438");
-  const isHydrated = useRef(false);
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.courses) && parsed.courses.length > 0) {
-          setCourses(parsed.courses);
-        }
-        if (typeof parsed.username === "string" && parsed.username) {
-          setUsername(parsed.username);
-        }
+    const saved = localStorage.getItem("blueberry_courses_v2");
+    if (saved) {
+      try {
+        setCourses(JSON.parse(saved));
+      } catch (e) {
+        console.error("Failed to parse saved courses", e);
       }
-    } catch {
-      // Ignore malformed storage
-    } finally {
-      isHydrated.current = true;
     }
   }, []);
 
   useEffect(() => {
-    if (!isHydrated.current) return;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ courses, username }));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [courses, username]);
+    localStorage.setItem("blueberry_courses_v2", JSON.stringify(courses));
+  }, [courses]);
 
-  const addAssignment = (courseCode: string, assignment: Omit<Assignment, "id">) => {
+  const updateAssignment = (courseCode: string, assignmentId: string, updates: Partial<Assignment>) => {
     setCourses((prev) =>
-      prev.map((c) =>
-        c.code === courseCode
-          ? {
-              ...c,
-              assignments: [
-                ...c.assignments,
-                { ...assignment, id: `asg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` },
-              ],
-            }
-          : c
-      )
+      prev.map((c) => {
+        if (c.code.toUpperCase() === courseCode.toUpperCase()) {
+          return {
+            ...c,
+            assignments: c.assignments.map((a) => (a.id === assignmentId ? { ...a, ...updates } : a)),
+          };
+        }
+        return c;
+      })
     );
   };
 
-  const updateAssignment = (
-    courseCode: string,
-    assignmentId: string,
-    updates: Partial<Assignment>
-  ) => {
+  const addAssignment = (courseCode: string, assignmentData: Omit<Assignment, "id">) => {
+    const newId = `asg-custom-${Date.now()}`;
     setCourses((prev) =>
-      prev.map((c) =>
-        c.code === courseCode
-          ? {
-              ...c,
-              assignments: c.assignments.map((a) =>
-                a.id === assignmentId ? { ...a, ...updates } : a
-              ),
-            }
-          : c
-      )
+      prev.map((c) => {
+        if (c.code.toUpperCase() === courseCode.toUpperCase()) {
+          return {
+            ...c,
+            assignments: [{ ...assignmentData, id: newId }, ...c.assignments],
+          };
+        }
+        return c;
+      })
     );
   };
 
   const deleteAssignment = (courseCode: string, assignmentId: string) => {
     setCourses((prev) =>
-      prev.map((c) =>
-        c.code === courseCode
-          ? { ...c, assignments: c.assignments.filter((a) => a.id !== assignmentId) }
-          : c
-      )
+      prev.map((c) => {
+        if (c.code.toUpperCase() === courseCode.toUpperCase()) {
+          return {
+            ...c,
+            assignments: c.assignments.filter((a) => a.id !== assignmentId),
+          };
+        }
+        return c;
+      })
+    );
+  };
+
+  const addAnnouncement = (courseCode: string, content: string) => {
+    const newAnn = {
+      id: `ann-${Date.now()}`,
+      author: username,
+      date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
+      content,
+    };
+    setCourses((prev) =>
+      prev.map((c) => {
+        if (c.code.toUpperCase() === courseCode.toUpperCase()) {
+          return { ...c, announcements: [newAnn, ...c.announcements] };
+        }
+        return c;
+      })
     );
   };
 
   const importSyllabusData = (
     courseCode: string,
     categories: GradeCategory[],
-    assignments: Omit<Assignment, "id">[]
+    assignments: Omit<Assignment, "id">[],
+    gradeScale?: GradeScaleEntry[],
+    newCourseName?: string,
+    credits?: number
   ) => {
-    setCourses((prev) =>
-      prev.map((c) => {
-        if (c.code !== courseCode) return c;
-        const newAssignments: Assignment[] = assignments.map((a, idx) => ({
-          ...a,
-          id: `syl-${Date.now()}-${idx}`,
-          source: "Syllabus AI",
-        }));
-        return {
-          ...c,
-          categories: categories.length > 0 ? categories : c.categories,
-          assignments: [...c.assignments, ...newAssignments],
+    const stamp = Date.now();
+    const mappedAssignments: Assignment[] = assignments.map((a, idx) => ({
+      ...a,
+      id: `sy-imported-${stamp}-${idx}`,
+    }));
+
+    setCourses((prev) => {
+      const existingIdx = prev.findIndex((c) => c.code.toUpperCase() === courseCode.toUpperCase());
+      if (existingIdx >= 0) {
+        // Update existing course with new categories, scale, assignments
+        const target = prev[existingIdx];
+        const updatedCourse: Course = {
+          ...target,
+          name: newCourseName || target.name,
+          credits: credits !== undefined ? credits : target.credits,
+          categories: categories.length > 0 ? categories : target.categories,
+          gradeScale: gradeScale && gradeScale.length > 0 ? gradeScale : target.gradeScale,
+          assignments: [...mappedAssignments, ...target.assignments.filter((a) => a.source !== "Syllabus AI")],
+          syncSource: "Syllabus AI",
         };
-      })
-    );
+        const copy = [...prev];
+        copy[existingIdx] = updatedCourse;
+        return copy;
+      } else {
+        // Create new course from syllabus upload!
+        const newCourse: Course = {
+          id: `course-${stamp}`,
+          code: courseCode.toUpperCase(),
+          name: newCourseName || courseCode.toUpperCase(),
+          section: "Sec 01",
+          instructor: "Faculty",
+          schedule: "TBA",
+          room: "TBA",
+          credits: credits || 3,
+          accentColor: "#00205B",
+          gradeScale: gradeScale && gradeScale.length > 0 ? gradeScale : DEFAULT_GRADE_SCALE,
+          categories: categories.length > 0 ? categories : [{ id: `cat-${stamp}-1`, name: "Coursework", weight: 100 }],
+          assignments: mappedAssignments,
+          announcements: [],
+          syncSource: "Syllabus AI",
+        };
+        return [newCourse, ...prev];
+      }
+    });
   };
 
-  const addAnnouncement = (
-    courseCode: string,
-    content: string,
-    author = "MIDN P. Bengeri"
-  ) => {
-    const newPost: Announcement = {
-      id: `ann-${Date.now()}`,
-      author,
-      date: new Date().toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      }),
-      content,
+  const addNewCourse = (courseData: Omit<Course, "id">) => {
+    const newCourse: Course = {
+      ...courseData,
+      id: `course-${Date.now()}`,
     };
-    setCourses((prev) =>
-      prev.map((c) =>
-        c.code === courseCode
-          ? { ...c, announcements: [newPost, ...c.announcements] }
-          : c
-      )
-    );
+    setCourses((prev) => [newCourse, ...prev]);
   };
 
-  const resetData = () => {
-    setCourses(INITIAL_COURSES);
-    localStorage.removeItem(STORAGE_KEY);
+  const updateCourseMetadata = (
+    courseCode: string,
+    updates: { name?: string; credits?: number; gradeScale?: GradeScaleEntry[] }
+  ) => {
+    setCourses((prev) =>
+      prev.map((c) => (c.code.toUpperCase() === courseCode.toUpperCase() ? { ...c, ...updates } : c))
+    );
   };
 
   return (
     <BlueberryContext.Provider
       value={{
-        courses,
         username,
         setUsername,
-        addAssignment,
+        courses,
         updateAssignment,
+        addAssignment,
         deleteAssignment,
-        importSyllabusData,
         addAnnouncement,
-        resetData,
+        importSyllabusData,
+        addNewCourse,
+        updateCourseMetadata,
       }}
     >
       {children}
@@ -454,9 +361,7 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
 }
 
 export function useBlueberry() {
-  const ctx = useContext(BlueberryContext);
-  if (!ctx) {
-    throw new Error("useBlueberry must be used inside a BlueberryProvider");
-  }
-  return ctx;
+  const context = useContext(BlueberryContext);
+  if (!context) throw new Error("useBlueberry must be used within a BlueberryProvider");
+  return context;
 }

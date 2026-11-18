@@ -1,20 +1,41 @@
+export interface GradeScaleEntry {
+  letter: string;
+  minPercent: number;
+  qpr: number;
+}
+
+export const DEFAULT_GRADE_SCALE: GradeScaleEntry[] = [
+  { letter: "A", minPercent: 93, qpr: 4.0 },
+  { letter: "A-", minPercent: 90, qpr: 3.7 },
+  { letter: "B+", minPercent: 87, qpr: 3.4 },
+  { letter: "B", minPercent: 83, qpr: 3.0 },
+  { letter: "B-", minPercent: 80, qpr: 2.7 },
+  { letter: "C+", minPercent: 77, qpr: 2.4 },
+  { letter: "C", minPercent: 73, qpr: 2.0 },
+  { letter: "C-", minPercent: 70, qpr: 1.7 },
+  { letter: "D+", minPercent: 67, qpr: 1.4 },
+  { letter: "D", minPercent: 63, qpr: 1.0 },
+  { letter: "D-", minPercent: 60, qpr: 0.7 },
+  { letter: "F", minPercent: 0, qpr: 0.0 },
+];
+
 export interface GradeCategory {
   id: string;
   name: string;
-  weight: number; // Percentage, e.g. 30 for 30%
+  weight: number; // percentage, e.g. 30 for 30%
 }
 
 export interface Assignment {
   id: string;
   title: string;
   categoryId: string;
-  dueDate: string; // ISO date string: "2026-11-22"
-  dueTime?: string; // e.g. "23:59"
+  dueDate: string; // YYYY-MM-DD
+  dueTime?: string; // HH:MM
   pointsEarned: number | null;
   pointsPossible: number;
   status: "Pending" | "Submitted" | "Graded";
   description?: string;
-  source?: "Blackboard" | "Syllabus AI" | "Manual";
+  source?: "Manual" | "Syllabus AI" | "Blackboard" | "Google Classroom";
 }
 
 export interface Announcement {
@@ -26,21 +47,23 @@ export interface Announcement {
 
 export interface Course {
   id: string;
-  code: string;
-  name: string;
+  code: string; // e.g. "HE111"
+  name: string; // e.g. "Naval History"
   section: string;
   instructor: string;
-  room: string;
   schedule: string;
+  room: string;
   credits: number;
-  accentColor: string;
-  syllabusSummary: string;
+  accentColor: string; // hex color for card header
+  syllabusSummary?: string;
   categories: GradeCategory[];
   assignments: Assignment[];
   announcements: Announcement[];
+  gradeScale: GradeScaleEntry[];
+  syncSource?: "Manual" | "Blackboard" | "Google Classroom" | "Syllabus AI";
 }
 
-export interface CalculatedGrade {
+export interface CourseGradeResult {
   percentage: number | null;
   letter: string | null;
   qprPoints: number | null;
@@ -49,71 +72,61 @@ export interface CalculatedGrade {
     earned: number;
     possible: number;
     percentage: number | null;
-    gradedCount: number;
   }[];
 }
 
-export function percentageToLetter(pct: number): { letter: string; qpr: number } {
-  if (pct >= 90) return { letter: "A", qpr: 4.0 };
-  if (pct >= 80) return { letter: "B", qpr: 3.0 };
-  if (pct >= 70) return { letter: "C", qpr: 2.0 };
-  if (pct >= 60) return { letter: "D", qpr: 1.0 };
-  return { letter: "F", qpr: 0.0 };
-}
+export function calculateCourseGrade(course: Course): CourseGradeResult {
+  let totalWeightedScore = 0;
+  let totalActiveWeight = 0;
 
-export function calculateCourseGrade(course: Course): CalculatedGrade {
-  let weightedSum = 0;
-  let activeWeightTotal = 0;
-
-  const categoryBreakdown = course.categories.map((category) => {
-    const graded = course.assignments.filter(
-      (a) =>
-        a.categoryId === category.id &&
-        a.pointsEarned !== null &&
-        a.pointsPossible > 0
+  const categoryBreakdown = course.categories.map((cat) => {
+    const catAssignments = course.assignments.filter(
+      (a) => a.categoryId === cat.id && a.pointsEarned !== null
     );
 
-    const earned = graded.reduce((sum, a) => sum + (a.pointsEarned ?? 0), 0);
-    const possible = graded.reduce((sum, a) => sum + a.pointsPossible, 0);
+    let earned = 0;
+    let possible = 0;
 
-    if (possible > 0) {
-      const pct = (earned / possible) * 100;
-      weightedSum += pct * category.weight;
-      activeWeightTotal += category.weight;
-      return {
-        category,
-        earned,
-        possible,
-        percentage: Number(pct.toFixed(1)),
-        gradedCount: graded.length,
-      };
+    catAssignments.forEach((a) => {
+      earned += a.pointsEarned ?? 0;
+      possible += a.pointsPossible;
+    });
+
+    const percentage = possible > 0 ? Number(((earned / possible) * 100).toFixed(1)) : null;
+
+    if (percentage !== null) {
+      totalWeightedScore += percentage * (cat.weight / 100);
+      totalActiveWeight += cat.weight;
     }
 
-    return {
-      category,
-      earned: 0,
-      possible: 0,
-      percentage: null,
-      gradedCount: 0,
-    };
+    return { category: cat, earned, possible, percentage };
   });
 
-  if (activeWeightTotal === 0) {
-    return {
-      percentage: null,
-      letter: null,
-      qprPoints: null,
-      categoryBreakdown,
-    };
+  if (totalActiveWeight === 0) {
+    return { percentage: null, letter: null, qprPoints: null, categoryBreakdown };
   }
 
-  const finalPct = Number((weightedSum / activeWeightTotal).toFixed(1));
-  const { letter, qpr } = percentageToLetter(finalPct);
+  // Normalize if active categories don't add up to 100%
+  const finalPercentage = Number(
+    ((totalWeightedScore / totalActiveWeight) * 100).toFixed(1)
+  );
+
+  const scale = course.gradeScale && course.gradeScale.length > 0 ? course.gradeScale : DEFAULT_GRADE_SCALE;
+  let matchedLetter = "F";
+  let matchedQpr = 0.0;
+
+  for (const entry of scale) {
+    if (finalPercentage >= entry.minPercent) {
+      matchedLetter = entry.letter;
+      matchedQpr = entry.qpr;
+      break;
+    }
+  }
 
   return {
-    percentage: finalPct,
-    letter,
-    qprPoints: qpr,
+    percentage: finalPercentage,
+    letter: matchedLetter,
+    qprPoints: matchedQpr,
     categoryBreakdown,
   };
 }

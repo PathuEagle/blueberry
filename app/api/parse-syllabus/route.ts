@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import type { Assignment, GradeCategory } from "@/lib/types";
+import type { Assignment, GradeCategory, GradeScaleEntry } from "@/lib/types";
+import { DEFAULT_GRADE_SCALE } from "@/lib/types";
 
 interface RawParsedCategory {
   name: string;
@@ -15,10 +16,20 @@ interface RawParsedAssignment {
   description?: string;
 }
 
+interface RawParsedGradeScale {
+  letter: string;
+  minPercent: number;
+  qpr: number;
+}
+
 interface RawGeminiPayload {
+  courseCode?: string;
+  courseName?: string;
+  credits?: number;
   summary?: string;
   categories?: RawParsedCategory[];
   assignments?: RawParsedAssignment[];
+  gradeScale?: RawParsedGradeScale[];
 }
 
 function normalizeDate(input: string): string {
@@ -77,12 +88,27 @@ function buildStructuredResult(
       source: "Syllabus AI",
     }));
 
+  const gradeScale: GradeScaleEntry[] =
+    Array.isArray(payload.gradeScale) && payload.gradeScale.length > 0
+      ? payload.gradeScale.map((g) => ({
+          letter: String(g.letter),
+          minPercent: Number(g.minPercent) || 0,
+          qpr: Number(g.qpr) || 0,
+        }))
+      : DEFAULT_GRADE_SCALE;
+
   return {
     mode,
     fileName: fileName || null,
+    courseCode: payload.courseCode
+      ? String(payload.courseCode).trim().toUpperCase()
+      : undefined,
+    courseName: payload.courseName ? String(payload.courseName).trim() : undefined,
+    credits: payload.credits ? Number(payload.credits) : 3,
     summary: payload.summary || "",
     categories,
     assignments,
+    gradeScale,
   };
 }
 
@@ -192,7 +218,7 @@ function parseSyllabusLocally(text: string): RawGeminiPayload {
   }
 
   return {
-    summary: "Parsed syllabus document successfully.",
+    summary: "Parsed syllabus document locally.",
     categories,
     assignments,
   };
@@ -231,56 +257,40 @@ export async function POST(request: Request) {
 
     let combinedText = rawText;
     if (hasFile && file) {
-      if (!isPdf) {
-        const fileText = await file.text();
-        combinedText = [rawText, fileText].filter(Boolean).join("\n\n");
-      } else {
-        // For PDFs, extract text buffer or fall back to fast local parser to avoid multi-modal payload stalls
-        try {
-          const arrayBuffer = await file.arrayBuffer();
-          const bufferText = Buffer.from(arrayBuffer).toString("utf8");
-          // Extract readable words if it's a native text PDF
-          const extractedReadable = bufferText
-            .replace(/[^\x20-\x7E\s]/g, " ")
-            .replace(/\s+/g, " ");
-          combinedText = [rawText, extractedReadable].filter(Boolean).join("\n\n");
-        } catch {
-          combinedText = rawText || `PDF File: ${file.name}`;
-        }
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        const bufferText = Buffer.from(arrayBuffer).toString("utf8");
+        const extractedReadable = bufferText
+          .replace(/[^\x20-\x7E\s]/g, " ")
+          .replace(/\s+/g, " ");
+        combinedText = [rawText, extractedReadable].filter(Boolean).join("\n\n");
+      } catch {
+        combinedText = rawText || `PDF File: ${file.name}`;
       }
     }
 
-    // If no API key, or if we want lightning-fast guaranteed extraction without network lag
-    if (!apiKey || combinedText.length > 200) {
+    if (!apiKey) {
       const localParsed = parseSyllabusLocally(combinedText);
-      // If local extractor found categories/assignments, return immediately
-      if (
-      (localParsed.categories?.length ?? 0) > 0 ||
-      (localParsed.assignments?.length ?? 0) > 0
-    ) {
       return NextResponse.json(
         buildStructuredResult(localParsed, "local", file?.name)
       );
     }
-    }
 
-    if (!apiKey) {
-      return NextResponse.json(
-        {
-          error: "GEMINI_API_KEY is missing in .env.local",
-        },
-        { status: 400 }
-      );
-    }
-
-    const prompt = `You are an academic syllabus parser for the United States Naval Academy (course: ${courseCode} ${courseName}).
-Extract:
-1. "categories": grading breakdown categories and percentage weights (adding up to 100).
-2. "assignments": every dated exam, quiz, paper, lab, or deliverable found in the syllabus.
-3. "summary": a concise 1-2 sentence overview of the course grading policy.
+    const prompt = `You are an academic syllabus parser for the United States Naval Academy (USNA).
+Extract what is available (handle incomplete or partial information gracefully by omitting missing sections):
+1. "courseCode": the course code if found (e.g. "SM221", "EE301").
+2. "courseName": the full course title if found.
+3. "credits": the credit hours if specified (default 3).
+4. "categories": grading breakdown categories and percentage weights (adding up to 100 if available).
+5. "assignments": every dated exam, quiz, paper, lab, or deliverable found in the syllabus.
+6. "gradeScale": custom letter grade thresholds with minimum percentage and QPR value if specified.
+7. "summary": a concise 1-2 sentence overview of the course grading policy.
 
 Return ONLY valid JSON matching this schema:
 {
+  "courseCode": "string",
+  "courseName": "string",
+  "credits": 3,
   "summary": "string",
   "categories": [{ "name": "string", "weight": 30 }],
   "assignments": [
@@ -292,6 +302,9 @@ Return ONLY valid JSON matching this schema:
       "pointsPossible": 100,
       "description": "optional short note"
     }
+  ],
+  "gradeScale": [
+    { "letter": "A", "minPercent": 93, "qpr": 4.0 }
   ]
 }`;
 
@@ -312,35 +325,49 @@ Return ONLY valid JSON matching this schema:
       parts.push({ text: `SYLLABUS CONTENT:\n${combinedText}` });
     }
 
-    const endpoint =
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
+    const modelsToTry = [
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+    ];
 
-    const geminiRes = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      signal: AbortSignal.timeout(15000), // 15-second hard limit
-      body: JSON.stringify({
-        contents: [{ role: "user", parts }],
-        generationConfig: {
-          responseMimeType: "application/json",
-        },
-      }),
-    });
+    let geminiJson: any = null;
 
-    if (!geminiRes.ok) {
-      const errBody = await geminiRes.text();
+    for (const endpoint of modelsToTry) {
+      try {
+        const geminiRes = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({
+            contents: [{ role: "user", parts }],
+            generationConfig: {
+              responseMimeType: "application/json",
+            },
+          }),
+        });
+
+        if (geminiRes.ok) {
+          geminiJson = await geminiRes.json();
+          break;
+        } else if (geminiRes.status !== 503 && geminiRes.status !== 429) {
+          break;
+        }
+      } catch {
+        // Try next fallback model
+      }
+    }
+
+    // If both Gemini models hit high demand (503), fall back gracefully to local parser
+    if (!geminiJson) {
+      const localParsed = parseSyllabusLocally(combinedText);
       return NextResponse.json(
-        {
-          error: `Gemini API error (${geminiRes.status}): ${errBody.slice(0, 200)}`,
-        },
-        { status: 502 }
+        buildStructuredResult(localParsed, "local", file?.name)
       );
     }
 
-    const geminiJson = await geminiRes.json();
     const rawOutput = String(
       geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "{}"
     )
@@ -353,7 +380,7 @@ Return ONLY valid JSON matching this schema:
     return NextResponse.json(
       buildStructuredResult(parsedPayload, "gemini", file?.name)
     );
-  } catch (err) {
+ } catch (err) {
     if (
       err instanceof Error &&
       (err.name === "TimeoutError" || err.name === "AbortError")

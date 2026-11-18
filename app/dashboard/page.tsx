@@ -1,29 +1,31 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useBlueberry } from "@/lib/store";
 import { calculateCourseGrade } from "@/lib/types";
-import { Clock, ChevronRight, BookOpen, AlertCircle, Calendar } from "lucide-react";
+import { Clock, ChevronRight, BookOpen, AlertCircle, Calendar, Plus } from "lucide-react";
+import ImportCourseModal from "@/components/ImportCourseModal";
 
 export default function Dashboard() {
   const { courses, username } = useBlueberry();
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 
-  // 1. Calculate overall Semester QPR
+  // Calculate Credit-Weighted Semester QPR
   let totalQualityPoints = 0;
   let totalCredits = 0;
 
   const coursesWithGrades = courses.map((course) => {
     const grade = calculateCourseGrade(course);
-    if (grade.qprPoints !== null) {
+    if (grade.qprPoints !== null && course.credits > 0) {
       totalQualityPoints += grade.qprPoints * course.credits;
       totalCredits += course.credits;
     }
     return { ...course, grade };
   });
 
-  const currentQPR = totalCredits > 0 ? (totalQualityPoints / totalCredits).toFixed(2) : "N/A";
+  const currentQPR = totalCredits > 0 ? (totalQualityPoints / totalCredits).toFixed(3) : "N/A";
 
-  // 2. Aggregate and sort all pending assignments across all courses
   const upcomingAssignments = courses
     .flatMap((c) =>
       c.assignments
@@ -31,7 +33,7 @@ export default function Dashboard() {
         .map((a) => ({ ...a, courseCode: c.code, courseColor: c.accentColor }))
     )
     .sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime())
-    .slice(0, 5); // Show next 5 due
+    .slice(0, 5);
 
   return (
     <main className="min-h-[calc(100vh-3.5rem)] bg-slate-50/50 py-8 px-4 sm:px-6 lg:px-8">
@@ -44,31 +46,36 @@ export default function Dashboard() {
               Welcome back, {username}
             </h1>
             <p className="text-sm text-slate-500 mt-1">
-              Fall 2026 Academic Term
+              Fall 2026 Academic Term • USNA
             </p>
           </div>
-          <div className="bg-white px-5 py-3 rounded-xl border border-slate-200 shadow-sm flex items-center gap-4">
-            <div>
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Term QPR</p>
-              <p className="text-2xl font-bold text-[#00205B]">{currentQPR}</p>
-            </div>
-            <div className="h-10 w-px bg-slate-200"></div>
-            <div>
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Credits</p>
-              <p className="text-2xl font-bold text-slate-700">{totalCredits}</p>
+          <div className="flex items-center gap-4">
+            <button
+              onClick={() => setIsImportModalOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-3 bg-[#00205B] text-white text-xs font-semibold rounded-xl hover:bg-[#001845] transition shadow-sm cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Import Course via Syllabus
+            </button>
+            <div className="bg-white px-5 py-2.5 rounded-xl border border-slate-200 shadow-sm flex items-center gap-4">
+              <div>
+                <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Credit-Weighted QPR</p>
+                <p className="text-xl font-bold text-[#00205B]">{currentQPR}</p>
+              </div>
+              <div className="h-8 w-px bg-slate-200"></div>
+              <div>
+                <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Credits</p>
+                <p className="text-xl font-bold text-slate-700">{totalCredits}</p>
+              </div>
             </div>
           </div>
         </header>
 
+        {/* Courses Grid & Deadlines ... (keep your existing markup below) */}
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-8">
-          
-          {/* Left Column: Course Cards (Takes up 2 columns) */}
           <section className="xl:col-span-2">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold text-slate-800">Your Courses</h2>
-              <Link href="/dashboard/course/HE111" className="text-sm font-medium text-[#00205B] hover:underline flex items-center">
-                View All <ChevronRight className="w-4 h-4 ml-0.5" />
-              </Link>
+              <h2 className="text-lg font-semibold text-slate-800">Your Courses (Blackboard & Google Classroom Synced)</h2>
             </div>
             
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -78,7 +85,6 @@ export default function Dashboard() {
                   href={`/dashboard/course/${course.code}`}
                   className="group flex flex-col bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden hover:shadow-md hover:border-slate-300 transition-all"
                 >
-                  {/* Card Header (Google Classroom Style) */}
                   <div 
                     className="h-28 p-5 relative overflow-hidden text-white"
                     style={{ backgroundColor: course.accentColor }}
@@ -89,27 +95,30 @@ export default function Dashboard() {
                     <div className="relative z-10 flex justify-between items-start">
                       <div>
                         <h3 className="text-xl font-bold tracking-tight mb-1 truncate pr-4">{course.name}</h3>
-                        <p className="text-sm font-medium text-white/90">{course.section}</p>
+                        <p className="text-sm font-medium text-white/90">{course.section} • {course.credits} Credits</p>
                       </div>
                     </div>
                   </div>
                   
-                  {/* Card Body */}
                   <div className="p-5 flex-1 flex flex-col justify-between bg-white">
                     <div className="flex justify-between items-start mb-4">
                       <div>
                         <p className="text-sm font-semibold text-slate-900">{course.code}</p>
                         <p className="text-xs text-slate-500 mt-0.5">{course.instructor}</p>
+                        {course.syncSource && (
+                          <span className="inline-block mt-1.5 text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
+                            Source: {course.syncSource}
+                          </span>
+                        )}
                       </div>
                       
-                      {/* Live Grade Display */}
                       <div className="text-right">
                         {course.grade.percentage !== null ? (
                           <>
                             <p className="text-lg font-bold text-slate-900">{course.grade.percentage}%</p>
                             <p className={`text-xs font-bold px-1.5 py-0.5 rounded inline-block mt-1 ${
-                              course.grade.letter === 'A' ? 'bg-green-100 text-green-800' :
-                              course.grade.letter === 'B' ? 'bg-blue-100 text-blue-800' :
+                              course.grade.letter?.startsWith('A') ? 'bg-green-100 text-green-800' :
+                              course.grade.letter?.startsWith('B') ? 'bg-blue-100 text-blue-800' :
                               'bg-amber-100 text-amber-800'
                             }`}>
                               Grade: {course.grade.letter}
@@ -121,11 +130,12 @@ export default function Dashboard() {
                       </div>
                     </div>
                     
-                    <div className="flex items-center gap-1.5 text-xs text-slate-500 border-t border-slate-100 pt-3">
-                      <Clock className="w-3.5 h-3.5" />
-                      <span>{course.schedule}</span>
-                      <span className="mx-1">•</span>
-                      <span>{course.room}</span>
+                    <div className="flex items-center justify-between text-xs text-slate-500 border-t border-slate-100 pt-3">
+                      <span className="flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5" />
+                        {course.schedule}
+                      </span>
+                      <span className="font-medium text-slate-600">{course.room}</span>
                     </div>
                   </div>
                 </Link>
@@ -133,7 +143,7 @@ export default function Dashboard() {
             </div>
           </section>
 
-          {/* Right Column: Master Deadlines List */}
+          {/* Right Column: Deadlines */}
           <aside>
             <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-6 sticky top-20">
               <div className="flex items-center gap-2 mb-6">
@@ -159,8 +169,7 @@ export default function Dashboard() {
                           <p className="text-xs font-medium text-slate-500">{assignment.courseCode}</p>
                           <div className="flex items-center gap-1 text-xs font-semibold text-red-600 bg-red-50 px-2 py-0.5 rounded">
                             <Calendar className="w-3 h-3" />
-                            {new Date(assignment.dueDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
-                            {assignment.dueTime && ` • ${assignment.dueTime}`}
+                            {new Date(assignment.dueDate + "T00:00:00").toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
                           </div>
                         </div>
                       </div>
@@ -172,15 +181,17 @@ export default function Dashboard() {
                   <p className="text-sm text-slate-500">You're all caught up!</p>
                 </div>
               )}
-              
-              <button className="w-full mt-6 py-2.5 text-sm font-semibold text-[#00205B] bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors">
-                Open Calendar
-              </button>
             </div>
           </aside>
-
         </div>
+
       </div>
+
+      {/* Import Modal */}
+      <ImportCourseModal 
+        isOpen={isImportModalOpen} 
+        onClose={() => setIsImportModalOpen(false)} 
+      />
     </main>
   );
 }

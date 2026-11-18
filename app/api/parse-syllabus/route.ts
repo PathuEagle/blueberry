@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { Assignment, GradeCategory, GradeScaleEntry } from "@/lib/types";
+import type { Assignment, GradeCategory, GradeScaleEntry, CoursePolicy } from "@/lib/types";
 import { DEFAULT_GRADE_SCALE } from "@/lib/types";
 
 interface RawParsedCategory {
@@ -9,11 +9,15 @@ interface RawParsedCategory {
 
 interface RawParsedAssignment {
   title: string;
+  type?: "exam" | "quiz" | "lab" | "paper" | "homework" | "project" | "reading";
   categoryName: string;
-  dueDate: string;
+  dueDate?: string;
   dueTime?: string;
   pointsPossible?: number;
   description?: string;
+  sourceQuote?: string;
+  sourcePage?: number;
+  confidence?: "high" | "medium" | "low";
 }
 
 interface RawParsedGradeScale {
@@ -26,28 +30,63 @@ interface RawGeminiPayload {
   courseCode?: string;
   courseName?: string;
   credits?: number;
+  term?: string;
+  instructor?: string;
+  instructorEmail?: string;
+  officeLocation?: string;
+  officeHours?: string;
+  schedule?: string;
+  room?: string;
   summary?: string;
+  policies?: CoursePolicy;
   categories?: RawParsedCategory[];
   assignments?: RawParsedAssignment[];
   gradeScale?: RawParsedGradeScale[];
+  warnings?: string[];
+}
+
+const SUPPORTED_BINARY_MIMES = new Set([
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/heic",
+]);
+
+function inferMimeType(file: File): string {
+  if (file.type) return file.type;
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".heic")) return "image/heic";
+  if (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".csv")) {
+    return "text/plain";
+  }
+  return "application/octet-stream";
 }
 
 function normalizeDate(input: string): string {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(input)) return input;
-  const parsed = new Date(input);
+  const trimmed = (input || "").trim();
+  if (!trimmed) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
   if (!Number.isNaN(parsed.getTime())) {
     const year = parsed.getFullYear() < 2000 ? 2026 : parsed.getFullYear();
     const month = String(parsed.getMonth() + 1).padStart(2, "0");
     const day = String(parsed.getDate()).padStart(2, "0");
     return `${year}-${month}-${day}`;
   }
-  return "2026-12-01";
+  return "";
 }
 
 function buildStructuredResult(
   payload: RawGeminiPayload,
   mode: "gemini" | "local",
-  fileName?: string
+  fileName?: string,
+  fallbackCode?: string,
+  fallbackName?: string
 ) {
   const stamp = Date.now();
 
@@ -56,37 +95,48 @@ function buildStructuredResult(
     .map((c, idx) => ({
       id: `cat-${stamp}-${idx}`,
       name: String(c.name).trim(),
-      weight: Math.round(Number(c.weight)),
+      weight: Math.round(Number(c.weight) * 10) / 10,
     }));
 
-  const findCategoryId = (categoryName: string): string => {
-    if (categories.length === 0) return "";
+  const findCategory = (categoryName: string): { id: string; name: string } => {
+    if (categories.length === 0) return { id: "", name: categoryName || "Coursework" };
     const target = (categoryName || "").toLowerCase().trim();
     const exact = categories.find((c) => c.name.toLowerCase() === target);
-    if (exact) return exact.id;
+    if (exact) return { id: exact.id, name: exact.name };
     const partial = categories.find(
       (c) =>
         c.name.toLowerCase().includes(target) ||
         target.includes(c.name.toLowerCase())
     );
-    return partial ? partial.id : categories[0].id;
+    return partial
+      ? { id: partial.id, name: partial.name }
+      : { id: categories[0].id, name: categories[0].name };
   };
 
-  const assignments: Omit<Assignment, "id">[] = (payload.assignments ?? [])
+  const assignments: Array<Omit<Assignment, "id"> & { categoryName: string }> = (
+    payload.assignments ?? []
+  )
     .filter((a) => a.title && String(a.title).trim().length > 0)
-    .map((a) => ({
-      title: String(a.title).trim(),
-      categoryId: findCategoryId(a.categoryName),
-      dueDate: normalizeDate(String(a.dueDate || "")),
-      dueTime:
-        a.dueTime && /^\d{2}:\d{2}$/.test(a.dueTime) ? a.dueTime : "23:59",
-      pointsEarned: null,
-      pointsPossible:
-        Number(a.pointsPossible) > 0 ? Number(a.pointsPossible) : 100,
-      status: "Pending",
-      description: a.description ? String(a.description).trim() : undefined,
-      source: "Syllabus AI",
-    }));
+    .map((a) => {
+      const matchedCat = findCategory(a.categoryName);
+      const dueDate = normalizeDate(String(a.dueDate || ""));
+      return {
+        title: String(a.title).trim(),
+        type: a.type || "homework",
+        categoryId: matchedCat.id,
+        categoryName: matchedCat.name,
+        dueDate,
+        dueTime: a.dueTime && /^\d{2}:\d{2}$/.test(a.dueTime) ? a.dueTime : "23:59",
+        pointsEarned: null,
+        pointsPossible: Number(a.pointsPossible) > 0 ? Number(a.pointsPossible) : 100,
+        status: "Pending",
+        description: a.description ? String(a.description).trim() : undefined,
+        sourceQuote: a.sourceQuote ? String(a.sourceQuote).trim() : undefined,
+        sourcePage: Number(a.sourcePage) > 0 ? Number(a.sourcePage) : 1,
+        confidence: dueDate ? a.confidence || "high" : "low",
+        source: "Syllabus AI",
+      };
+    });
 
   const gradeScale: GradeScaleEntry[] =
     Array.isArray(payload.gradeScale) && payload.gradeScale.length > 0
@@ -97,18 +147,58 @@ function buildStructuredResult(
         }))
       : DEFAULT_GRADE_SCALE;
 
+  const warnings: string[] = Array.isArray(payload.warnings) ? [...payload.warnings] : [];
+  const totalWeight = categories.reduce((sum, c) => sum + c.weight, 0);
+  if (categories.length > 0 && Math.abs(totalWeight - 100) > 0.5) {
+    warnings.unshift(
+      `Grade weights total ${totalWeight}% instead of 100%. Review and adjust before importing.`
+    );
+  }
+  const undatedCount = assignments.filter((a) => !a.dueDate).length;
+  if (undatedCount > 0) {
+    warnings.push(
+      `${undatedCount} extracted item${undatedCount > 1 ? "s have" : " has"} no exact date in the syllabus — fill in dates before importing.`
+    );
+  }
+
+  const courseCode =
+    (payload.courseCode ? String(payload.courseCode).trim().toUpperCase() : "") ||
+    fallbackCode?.trim().toUpperCase() ||
+    undefined;
+  const courseName =
+    (payload.courseName ? String(payload.courseName).trim() : "") ||
+    fallbackName?.trim() ||
+    undefined;
+  const credits = Number(payload.credits) > 0 ? Number(payload.credits) : 3;
+
+  const course = {
+    code: courseCode || "COURSE",
+    name: courseName || courseCode || "New Course",
+    credits,
+    term: payload.term ? String(payload.term).trim() : "",
+    instructor: payload.instructor ? String(payload.instructor).trim() : "",
+    instructorEmail: payload.instructorEmail ? String(payload.instructorEmail).trim() : "",
+    officeLocation: payload.officeLocation ? String(payload.officeLocation).trim() : "",
+    officeHours: payload.officeHours ? String(payload.officeHours).trim() : "",
+    schedule: payload.schedule ? String(payload.schedule).trim() : "",
+    room: payload.room ? String(payload.room).trim() : "",
+  };
+
   return {
     mode,
-    fileName: fileName || null,
-    courseCode: payload.courseCode
-      ? String(payload.courseCode).trim().toUpperCase()
-      : undefined,
-    courseName: payload.courseName ? String(payload.courseName).trim() : undefined,
-    credits: payload.credits ? Number(payload.credits) : 3,
+    fileName: fileName || "Pasted Syllabus",
+    // Top-level compatibility fields
+    courseCode,
+    courseName,
+    credits,
     summary: payload.summary || "",
+    // Rich DormWay-style structured fields
+    course,
+    policies: payload.policies || {},
     categories,
     assignments,
     gradeScale,
+    warnings,
   };
 }
 
@@ -135,11 +225,27 @@ function parseSyllabusLocally(text: string): RawGeminiPayload {
     }
   }
 
+  const emailMatch = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  const codeMatch = text.match(/\b([A-Z]{2,4}\s?\d{3}[A-Z]?)\b/);
+
   const assignments: RawParsedAssignment[] = [];
   const monthRegex =
     /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})(?:,?\s*(\d{4}))?\b/i;
   const isoRegex = /\b(\d{4}-\d{2}-\d{2})\b/;
   const slashRegex = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/;
+
+  const inferType = (
+    title: string
+  ): "exam" | "quiz" | "lab" | "paper" | "homework" | "project" | "reading" => {
+    const lower = title.toLowerCase();
+    if (/final|midterm|exam|test/.test(lower)) return "exam";
+    if (/quiz/.test(lower)) return "quiz";
+    if (/lab/.test(lower)) return "lab";
+    if (/paper|essay|memo|report/.test(lower)) return "paper";
+    if (/project|capstone|presentation/.test(lower)) return "project";
+    if (/read|chapter|ch\./.test(lower)) return "reading";
+    return "homework";
+  };
 
   const matchCategoryByKeyword = (title: string): string => {
     const lower = title.toLowerCase();
@@ -158,9 +264,7 @@ function parseSyllabusLocally(text: string): RawGeminiPayload {
       if (found) return found.name;
     }
     if (/paper|essay|memo|report|project/i.test(lower)) {
-      const found = categories.find((c) =>
-        /paper|essay|project|case/i.test(c.name)
-      );
+      const found = categories.find((c) => /paper|essay|project|case/i.test(c.name));
       if (found) return found.name;
     }
     if (/quiz/i.test(lower)) {
@@ -209,18 +313,25 @@ function parseSyllabusLocally(text: string): RawGeminiPayload {
     if (cleanTitle.length >= 3) {
       assignments.push({
         title: cleanTitle,
+        type: inferType(cleanTitle),
         categoryName: matchCategoryByKeyword(cleanTitle),
         dueDate: dateStr,
         dueTime: "23:59",
         pointsPossible,
+        sourceQuote: line.slice(0, 180),
+        sourcePage: 1,
+        confidence: "medium",
       });
     }
   }
 
   return {
-    summary: "Parsed syllabus document locally.",
+    courseCode: codeMatch ? codeMatch[1].replace(/\s+/g, "") : undefined,
+    instructorEmail: emailMatch ? emailMatch[0] : undefined,
+    summary: "Parsed plain-text syllabus locally (AI key unavailable or busy).",
     categories,
     assignments,
+    warnings: ["Parsed with local fallback rules — double-check dates and weights."],
   };
 }
 
@@ -228,16 +339,16 @@ export async function POST(request: Request) {
   try {
     const formData = await request.formData();
     const file = formData.get("file") as File | null;
-    const rawText = String(formData.get("text") || "").trim();
-    const courseCode = String(formData.get("courseCode") || "");
-    const courseName = String(formData.get("courseName") || "");
+    // Support both "rawText" (new modal) and "text" (legacy callers)
+    const rawText = String(formData.get("rawText") || formData.get("text") || "").trim();
+    const fallbackCode = String(formData.get("courseCode") || "");
+    const fallbackName = String(formData.get("courseName") || "");
 
-    // Prevent users from accidentally pasting raw PDF source code into the text area
     if (rawText.startsWith("%PDF-") || rawText.includes("obj << /Type /Catalog")) {
       return NextResponse.json(
         {
           error:
-            "It looks like you pasted raw PDF code into the text box. Please use the drag-and-drop file upload area above to upload your syllabus PDF, or paste plain text instead.",
+            "It looks like you pasted raw PDF code into the text box. Upload the PDF using the file drop zone instead.",
         },
         { status: 400 }
       );
@@ -246,115 +357,148 @@ export async function POST(request: Request) {
     const hasFile = Boolean(file && file.size > 0);
     if (!hasFile && !rawText) {
       return NextResponse.json(
-        { error: "Upload a syllabus file or paste syllabus text first." },
+        { error: "Upload a syllabus file (PDF, image, text) or paste syllabus text first." },
         { status: 400 }
       );
     }
 
-    const apiKey = (
-      process.env.GEMINI_API_KEY ||
-      process.env.GOOGLE_API_KEY ||
-      ""
-    )
+    const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "")
       .replace(/^["']|["']$/g, "")
       .trim();
 
-    const isPdf = Boolean(
-      hasFile &&
-        file &&
-        (file.type === "application/pdf" ||
-          file.name.toLowerCase().endsWith(".pdf"))
-    );
+    let plainTextContent = rawText;
+    let binaryInlinePart: { inlineData: { mimeType: string; data: string } } | null = null;
 
-    let combinedText = rawText;
     if (hasFile && file) {
-      try {
+      const mimeType = inferMimeType(file);
+      if (mimeType.startsWith("text/")) {
+        const fileText = await file.text();
+        plainTextContent = [rawText, fileText].filter(Boolean).join("\n\n");
+      } else if (SUPPORTED_BINARY_MIMES.has(mimeType)) {
+        // Send raw PDF or image directly to Gemini multimodal vision — NEVER decode PDF bytes as UTF-8
         const arrayBuffer = await file.arrayBuffer();
-        const bufferText = Buffer.from(arrayBuffer).toString("utf8");
-        const extractedReadable = bufferText
-          .replace(/[^\x20-\x7E\s]/g, " ")
-          .replace(/\s+/g, " ");
-        combinedText = [rawText, extractedReadable].filter(Boolean).join("\n\n");
-      } catch {
-        combinedText = rawText || `PDF File: ${file.name}`;
+        const base64Data = Buffer.from(arrayBuffer).toString("base64");
+        binaryInlinePart = {
+          inlineData: {
+            mimeType,
+            data: base64Data,
+          },
+        };
+      } else {
+        return NextResponse.json(
+          {
+            error: `Unsupported file type (${mimeType}). Upload a PDF, PNG/JPG screenshot, or TXT file—or paste the text directly.`,
+          },
+          { status: 400 }
+        );
       }
     }
 
     if (!apiKey) {
-      const localParsed = parseSyllabusLocally(combinedText);
+      if (binaryInlinePart && !plainTextContent) {
+        return NextResponse.json(
+          {
+            error:
+              "GEMINI_API_KEY is missing in .env.local. Add it to parse PDFs and screenshots, or paste plain text instead.",
+          },
+          { status: 500 }
+        );
+      }
+      const localParsed = parseSyllabusLocally(plainTextContent);
       return NextResponse.json(
-        buildStructuredResult(localParsed, "local", file?.name)
+        buildStructuredResult(localParsed, "local", file?.name, fallbackCode, fallbackName)
       );
     }
 
-    const prompt = `You are an academic syllabus parser for the United States Naval Academy (USNA).
-Extract what is available (handle incomplete or partial information gracefully by omitting missing sections):
-1. "courseCode": the course code if found (e.g. "SM221", "EE301").
-2. "courseName": the full course title if found.
-3. "credits": the credit hours if specified (default 3).
-4. "categories": grading breakdown categories and percentage weights (adding up to 100 if available).
-5. "assignments": every dated exam, quiz, paper, lab, or deliverable found in the syllabus.
-6. "gradeScale": custom letter grade thresholds with minimum percentage and QPR value if specified.
-7. "summary": a concise 1-2 sentence overview of the course grading policy.
+    const prompt = `You are a precision academic syllabus parser for the United States Naval Academy (USNA).
+Extract ALL available course logistics accurately. Never fabricate dates, weights, or policies that are not in the syllabus.
 
-Return ONLY valid JSON matching this schema:
+Extract:
+1. Course Identity: "courseCode" (e.g. "SM221", "HH215", "SI340"), "courseName", "credits" (default 3), "term" (e.g. "Fall 2026").
+2. People & Places: "instructor", "instructorEmail", "officeLocation", "officeHours", "schedule" (e.g. "MWF 0955-1045"), "room" (e.g. "Chauvenet 214").
+3. Course Policies: "policies" object with "latePolicy", "attendancePolicy", "dropPolicy" (e.g. lowest quiz dropped), and exact verbatim "sourceQuote".
+4. Grade Breakdown: "categories" with percentage "weight" (0-100).
+5. Grade Scale: "gradeScale" with "letter", "minPercent", and USNA "qpr" (4.0 scale) if explicitly listed; otherwise omit.
+6. Key Dates / Deliverables: "assignments" — extract EVERY exam, quiz, lab, paper, project, homework, or milestone.
+   - Normalize "dueDate" to "YYYY-MM-DD" using the syllabus semester year. If no concrete date exists, leave "dueDate" as "" and set "confidence": "low".
+   - Set "categoryName" to match one of your extracted "categories".
+   - Include verbatim "sourceQuote" (the exact short line/table row from the syllabus) and 1-indexed "sourcePage" for EVERY item.
+7. "summary": 1-2 sentence overview of the course & grading structure.
+8. "warnings": any ambiguities, missing dates, or weight mismatches.
+
+Return ONLY valid JSON matching this exact schema:
 {
   "courseCode": "string",
   "courseName": "string",
   "credits": 3,
+  "term": "string",
+  "instructor": "string",
+  "instructorEmail": "string",
+  "officeLocation": "string",
+  "officeHours": "string",
+  "schedule": "string",
+  "room": "string",
   "summary": "string",
+  "policies": {
+    "latePolicy": "string",
+    "attendancePolicy": "string",
+    "dropPolicy": "string",
+    "sourceQuote": "string"
+  },
   "categories": [{ "name": "string", "weight": 30 }],
   "assignments": [
     {
       "title": "string",
+      "type": "exam" | "quiz" | "lab" | "paper" | "homework" | "project" | "reading",
       "categoryName": "string",
       "dueDate": "YYYY-MM-DD",
       "dueTime": "23:59",
       "pointsPossible": 100,
-      "description": "optional short note"
+      "description": "optional short note",
+      "sourceQuote": "exact short line from syllabus",
+      "sourcePage": 1,
+      "confidence": "high" | "medium" | "low"
     }
   ],
   "gradeScale": [
     { "letter": "A", "minPercent": 93, "qpr": 4.0 }
-  ]
+  ],
+  "warnings": ["string"]
 }`;
 
     const parts: Array<Record<string, unknown>> = [{ text: prompt }];
 
-    if (isPdf && file && combinedText.length < 50) {
-      const arrayBuffer = await file.arrayBuffer();
-      const base64Data = Buffer.from(arrayBuffer).toString("base64");
-      parts.push({
-        inlineData: {
-          mimeType: "application/pdf",
-          data: base64Data,
-        },
-      });
+    if (binaryInlinePart) {
+      parts.push(binaryInlinePart);
     }
-
-    if (combinedText) {
-      parts.push({ text: `SYLLABUS CONTENT:\n${combinedText}` });
+    if (plainTextContent) {
+      parts.push({ text: `SYLLABUS TEXT:\n${plainTextContent}` });
     }
 
     const modelsToTry = [
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      process.env.GEMINI_MODEL || "gemini-2.5-flash",
+      "gemini-2.0-flash",
     ];
 
-    let geminiJson: any = null;
+    let geminiJson: {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    } | null = null;
+    let lastErrorStatus = 0;
 
-    for (const endpoint of modelsToTry) {
+    for (const model of modelsToTry) {
       try {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
         const geminiRes = await fetch(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "x-goog-api-key": apiKey,
           },
-          signal: AbortSignal.timeout(15000),
+          signal: AbortSignal.timeout(45000),
           body: JSON.stringify({
             contents: [{ role: "user", parts }],
             generationConfig: {
+              temperature: 0.1,
               responseMimeType: "application/json",
             },
           }),
@@ -363,7 +507,10 @@ Return ONLY valid JSON matching this schema:
         if (geminiRes.ok) {
           geminiJson = await geminiRes.json();
           break;
-        } else if (geminiRes.status !== 503 && geminiRes.status !== 429) {
+        }
+        lastErrorStatus = geminiRes.status;
+        // Retry next model on rate-limit, overload, or unavailable model
+        if (![404, 429, 500, 503].includes(geminiRes.status)) {
           break;
         }
       } catch {
@@ -371,17 +518,22 @@ Return ONLY valid JSON matching this schema:
       }
     }
 
-    // If both Gemini models hit high demand (503), fall back gracefully to local parser
     if (!geminiJson) {
-      const localParsed = parseSyllabusLocally(combinedText);
+      if (plainTextContent) {
+        const localParsed = parseSyllabusLocally(plainTextContent);
+        return NextResponse.json(
+          buildStructuredResult(localParsed, "local", file?.name, fallbackCode, fallbackName)
+        );
+      }
       return NextResponse.json(
-        buildStructuredResult(localParsed, "local", file?.name)
+        {
+          error: `AI parser could not process this file (status ${lastErrorStatus || "network/SSL"}). If on USNA Wi-Fi, ensure NODE_TLS_REJECT_UNAUTHORIZED=0 is set in .env.local.`,
+        },
+        { status: 502 }
       );
     }
 
-    const rawOutput = String(
-      geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "{}"
-    )
+    const rawOutput = String(geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "{}")
       .replace(/^```(?:json)?\s*/i, "")
       .replace(/\s*```$/i, "")
       .trim();
@@ -389,23 +541,19 @@ Return ONLY valid JSON matching this schema:
     const parsedPayload: RawGeminiPayload = JSON.parse(rawOutput);
 
     return NextResponse.json(
-      buildStructuredResult(parsedPayload, "gemini", file?.name)
+      buildStructuredResult(parsedPayload, "gemini", file?.name, fallbackCode, fallbackName)
     );
   } catch (err) {
-    if (
-      err instanceof Error &&
-      (err.name === "TimeoutError" || err.name === "AbortError")
-    ) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
       return NextResponse.json(
         {
           error:
-            "Upload processing took too long. Try copying the text from your syllabus PDF and pasting it into the box below for instant parsing.",
+            "Syllabus parsing timed out after 45s. Try uploading a smaller PDF or pasting the text.",
         },
         { status: 504 }
       );
     }
-    const message =
-      err instanceof Error ? err.message : "Failed to parse syllabus.";
+    const message = err instanceof Error ? err.message : "Failed to parse syllabus.";
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

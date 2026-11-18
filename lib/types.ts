@@ -3,13 +3,22 @@ export interface GradeScaleEntry {
   minPercent: number;
   qpr: number;
 }
+
 export interface UserProfile {
   email: string;
   name: string;
-  alpha: string; // e.g., "m300438"
+  alpha: string; // e.g., "300438"
   company?: string;
   token?: string;
 }
+
+export interface CoursePolicy {
+  latePolicy?: string;
+  attendancePolicy?: string;
+  dropPolicy?: string;
+  sourceQuote?: string;
+}
+
 export const DEFAULT_GRADE_SCALE: GradeScaleEntry[] = [
   { letter: "A", minPercent: 93, qpr: 4.0 },
   { letter: "A-", minPercent: 90, qpr: 3.7 },
@@ -42,6 +51,10 @@ export interface Assignment {
   status: "Pending" | "Submitted" | "Graded";
   description?: string;
   source?: "Manual" | "Syllabus AI" | "Blackboard" | "Google Classroom";
+  type?: "exam" | "quiz" | "lab" | "paper" | "homework" | "project" | "reading";
+  sourceQuote?: string;
+  sourcePage?: number;
+  confidence?: "high" | "medium" | "low";
 }
 
 export interface Announcement {
@@ -57,11 +70,17 @@ export interface Course {
   name: string; // e.g. "Naval History"
   section: string;
   instructor: string;
+  instructorEmail?: string;
+  officeLocation?: string;
+  officeHours?: string;
   schedule: string;
   room: string;
   credits: number;
   accentColor: string; // hex color for card header
   syllabusSummary?: string;
+  summary?: string;
+  syllabusFileName?: string;
+  policies?: CoursePolicy;
   categories: GradeCategory[];
   assignments: Assignment[];
   announcements: Announcement[];
@@ -117,7 +136,10 @@ export function calculateCourseGrade(course: Course): CourseGradeResult {
     ((totalWeightedScore / totalActiveWeight) * 100).toFixed(1)
   );
 
-  const scale = course.gradeScale && course.gradeScale.length > 0 ? course.gradeScale : DEFAULT_GRADE_SCALE;
+  const scale =
+    course.gradeScale && course.gradeScale.length > 0
+      ? course.gradeScale
+      : DEFAULT_GRADE_SCALE;
   let matchedLetter = "F";
   let matchedQpr = 0.0;
 

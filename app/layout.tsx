@@ -3,6 +3,7 @@ import { Inter } from "next/font/google";
 import "./globals.css";
 import Navbar from "@/components/Navbar";
 import { BlueberryProvider } from "@/lib/store";
+import AskBlueberryDrawer from "@/components/assistant/AskBlueberryDrawer";
 
 const inter = Inter({ subsets: ["latin"] });
 
@@ -25,6 +26,7 @@ export default function RootLayout({
         <BlueberryProvider>
           <Navbar />
           {children}
+          <AskBlueberryDrawer />
         </BlueberryProvider>
       </body>
     </html>

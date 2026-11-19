@@ -61,6 +61,10 @@ export interface Assignment {
   confidence?: "high" | "medium" | "low";
 }
 
+export interface UnassignedAssignment extends Assignment {
+  courseCode: string; // Tag e.g. "SY110" or "GENERAL" — auto-attributed when course is created
+}
+
 export interface Announcement {
   id: string;
   author: string;

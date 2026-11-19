@@ -5,6 +5,7 @@ import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
 import {
   Course,
   Assignment,
+  UnassignedAssignment,
   GradeCategory,
   GradeScaleEntry,
   DEFAULT_GRADE_SCALE,
@@ -96,6 +97,16 @@ interface BlueberryContextType {
   username: string;
   setUsername: (name: string) => void;
   courses: Course[];
+  unassignedAssignments: UnassignedAssignment[];
+  updateUnassignedAssignment: (
+    id: string,
+    updates: Partial<UnassignedAssignment>
+  ) => void;
+  deleteUnassignedAssignment: (id: string) => void;
+  attributeUnassignedAssignment: (
+    id: string,
+    targetCourseCode: string
+  ) => boolean;
   updateAssignment: (
     courseCode: string,
     assignmentId: string,
@@ -114,9 +125,12 @@ interface BlueberryContextType {
     credits?: number,
     metadata?: CourseMetadataUpdate
   ) => void;
-  importCalendarEvents: (
-    items: CalendarEventImport[]
-  ) => { added: number; updated: number };
+  importCalendarEvents: (items: CalendarEventImport[]) => {
+    added: number;
+    updated: number;
+    attributedAdded: number;
+    unassignedAdded: number;
+  };
   mergeGradebookAssignments: (
     courseCode: string,
     items: Omit<Assignment, "id">[],
@@ -191,79 +205,170 @@ async function hydrateProfile(authUser: SupabaseAuthUser): Promise<UserProfile> 
   };
 }
 
-function mergeCalendarEventsIntoCourses(
-  prev: Course[],
-  items: CalendarEventImport[],
-  stamp: number
-): { nextCourses: Course[]; added: number; updated: number } {
-  let added = 0;
-  let updated = 0;
+function mergeUnassignedIntoAssignments(
+  existing: Assignment[],
+  incoming: UnassignedAssignment[],
+  defaultCategoryId: string
+): Assignment[] {
+  const merged: Assignment[] = [...existing];
+  const indexByTitle = new Map<string, number>();
+  merged.forEach((a, idx) => {
+    indexByTitle.set(normalizeAssignmentTitle(a.title), idx);
+  });
 
-  const nextCourses = prev.map((c) => ({ ...c, assignments: [...c.assignments] }));
+  for (const item of incoming) {
+    const key = normalizeAssignmentTitle(item.title);
+    const existingIdx = indexByTitle.get(key);
 
-  items.forEach((item, idx) => {
-    const code = normalizeCode(item.courseCode);
-    if (!code || !item.title.trim()) return;
-
-    let targetCourse = nextCourses.find((c) => normalizeCode(c.code) === code);
-    if (!targetCourse) {
-      targetCourse = {
-        id: `course-ics-${stamp}-${idx}`,
-        code,
-        name: code,
-        section: "Sec 01",
-        instructor: "Faculty",
-        schedule: "TBA",
-        room: "TBA",
-        credits: 3,
-        accentColor: "#00205B",
-        status: "active",
-        term: "Fall 2026",
-        gradeScale: DEFAULT_GRADE_SCALE,
-        categories: [
-          { id: `cat-ics-${stamp}-${idx}`, name: "Coursework", weight: 100 },
-        ],
-        assignments: [],
-        announcements: [],
-        syncSource: item.source,
+    if (existingIdx !== undefined) {
+      const current = merged[existingIdx];
+      merged[existingIdx] = {
+        ...current,
+        dueDate:
+          (!current.dueDate || current.dueDate === "TBA") && item.dueDate
+            ? item.dueDate
+            : current.dueDate,
+        dueTime: current.dueTime || item.dueTime,
+        pointsEarned:
+          current.pointsEarned === null && item.pointsEarned !== null
+            ? item.pointsEarned
+            : current.pointsEarned,
+        status:
+          current.pointsEarned === null && item.pointsEarned !== null
+            ? "Graded"
+            : current.status,
       };
-      nextCourses.unshift(targetCourse);
-    }
-
-    const normalizedTitle = normalizeAssignmentTitle(item.title);
-    const existingIdx = targetCourse.assignments.findIndex(
-      (a) => normalizeAssignmentTitle(a.title) === normalizedTitle
-    );
-
-    if (existingIdx >= 0) {
-      const existing = targetCourse.assignments[existingIdx];
-      const nextDueTime = item.dueTime || existing.dueTime;
-      if (existing.dueDate !== item.dueDate || existing.dueTime !== nextDueTime) {
-        targetCourse.assignments[existingIdx] = {
-          ...existing,
-          dueDate: item.dueDate,
-          dueTime: nextDueTime,
-        };
-        updated++;
-      }
     } else {
-      targetCourse.assignments.unshift({
-        id: `asg-ics-${stamp}-${idx}`,
-        title: item.title.trim(),
-        categoryId: targetCourse.categories[0]?.id || "",
+      indexByTitle.set(key, merged.length);
+      merged.push({
+        id: item.id,
+        title: item.title,
+        categoryId: defaultCategoryId,
         dueDate: item.dueDate,
-        dueTime: item.dueTime || "23:59",
-        pointsEarned: null,
-        pointsPossible: 100,
-        status: "Pending",
+        dueTime: item.dueTime,
+        pointsEarned: item.pointsEarned,
+        pointsPossible: item.pointsPossible,
+        status: item.status,
         description: item.description,
         source: item.source,
+        type: item.type,
+        sourceQuote: item.sourceQuote,
+        sourcePage: item.sourcePage,
+        confidence: item.confidence,
       });
-      added++;
+    }
+  }
+
+  return merged;
+}
+
+function mergeCalendarEventsIntoState(
+  prevCourses: Course[],
+  prevUnassigned: UnassignedAssignment[],
+  items: CalendarEventImport[],
+  stamp: number
+): {
+  nextCourses: Course[];
+  nextUnassigned: UnassignedAssignment[];
+  attributedAdded: number;
+  unassignedAdded: number;
+  updated: number;
+} {
+  let attributedAdded = 0;
+  let unassignedAdded = 0;
+  let updated = 0;
+
+  const nextCourses = prevCourses.map((c) => ({
+    ...c,
+    assignments: [...c.assignments],
+  }));
+  const nextUnassigned: UnassignedAssignment[] = [...prevUnassigned];
+
+  items.forEach((item, idx) => {
+    const rawCode = (item.courseCode || "GENERAL").trim().toUpperCase();
+    const sharedCode = normalizeSharedCourseCode(rawCode);
+    if (!item.title.trim()) return;
+
+    const normalizedTitle = normalizeAssignmentTitle(item.title);
+    const targetCourse = nextCourses.find(
+      (c) => normalizeSharedCourseCode(c.code) === sharedCode
+    );
+
+    if (targetCourse) {
+      const existingIdx = targetCourse.assignments.findIndex(
+        (a) => normalizeAssignmentTitle(a.title) === normalizedTitle
+      );
+
+      if (existingIdx >= 0) {
+        const existing = targetCourse.assignments[existingIdx];
+        const nextDueTime = item.dueTime || existing.dueTime;
+        if (existing.dueDate !== item.dueDate || existing.dueTime !== nextDueTime) {
+          targetCourse.assignments[existingIdx] = {
+            ...existing,
+            dueDate: item.dueDate,
+            dueTime: nextDueTime,
+          };
+          updated++;
+        }
+      } else {
+        targetCourse.assignments.unshift({
+          id: `asg-ics-${stamp}-${idx}`,
+          title: item.title.trim(),
+          categoryId: targetCourse.categories[0]?.id || "",
+          dueDate: item.dueDate,
+          dueTime: item.dueTime || "23:59",
+          pointsEarned: null,
+          pointsPossible: 100,
+          status: "Pending",
+          description: item.description,
+          source: item.source,
+        });
+        attributedAdded++;
+      }
+    } else {
+      const existingIdx = nextUnassigned.findIndex(
+        (u) =>
+          normalizeSharedCourseCode(u.courseCode) === sharedCode &&
+          normalizeAssignmentTitle(u.title) === normalizedTitle
+      );
+
+      if (existingIdx >= 0) {
+        const existing = nextUnassigned[existingIdx];
+        const nextDueTime = item.dueTime || existing.dueTime;
+        if (existing.dueDate !== item.dueDate || existing.dueTime !== nextDueTime) {
+          nextUnassigned[existingIdx] = {
+            ...existing,
+            dueDate: item.dueDate,
+            dueTime: nextDueTime,
+          };
+          updated++;
+        }
+      } else {
+        nextUnassigned.unshift({
+          id: `unassigned-ics-${stamp}-${idx}`,
+          courseCode: rawCode || "GENERAL",
+          title: item.title.trim(),
+          categoryId: "",
+          dueDate: item.dueDate,
+          dueTime: item.dueTime || "23:59",
+          pointsEarned: null,
+          pointsPossible: 100,
+          status: "Pending",
+          description: item.description,
+          source: item.source,
+        });
+        unassignedAdded++;
+      }
     }
   });
 
-  return { nextCourses, added, updated };
+  return {
+    nextCourses,
+    nextUnassigned,
+    attributedAdded,
+    unassignedAdded,
+    updated,
+  };
 }
 
 export function BlueberryProvider({ children }: { children: React.ReactNode }) {
@@ -271,6 +376,9 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
   const [authLoading, setAuthLoading] = useState(true);
   const [username, setUsername] = useState("");
   const [courses, setCourses] = useState<Course[]>(INITIAL_COURSES);
+  const [unassignedAssignments, setUnassignedAssignments] = useState<
+    UnassignedAssignment[]
+  >([]);
   const [coursesLoadedFor, setCoursesLoadedFor] = useState<string | null>(null);
 
   // Sync with Supabase Auth session on mount and across auth changes
@@ -326,7 +434,7 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Load user-specific courses when session changes
+  // Load user-specific courses & unassigned assignments when session changes
   useEffect(() => {
     if (user) {
       setUsername(user.name);
@@ -341,23 +449,43 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
       } else {
         setCourses(INITIAL_COURSES);
       }
+
+      const savedUnassigned = localStorage.getItem(
+        `blueberry_unassigned_v1_${user.alpha}`
+      );
+      if (savedUnassigned) {
+        try {
+          setUnassignedAssignments(JSON.parse(savedUnassigned));
+        } catch (e) {
+          console.error("Failed to parse unassigned assignments", e);
+          setUnassignedAssignments([]);
+        }
+      } else {
+        setUnassignedAssignments([]);
+      }
+
       setCoursesLoadedFor(user.alpha);
     } else {
       setUsername("");
       setCourses([]);
+      setUnassignedAssignments([]);
       setCoursesLoadedFor(null);
     }
   }, [user]);
 
-  // Save courses per user Alpha only after their courses have loaded
+  // Save courses & unassigned assignments per user Alpha only after loading
   useEffect(() => {
     if (user && coursesLoadedFor === user.alpha) {
       localStorage.setItem(
         `blueberry_courses_v2_${user.alpha}`,
         JSON.stringify(courses)
       );
+      localStorage.setItem(
+        `blueberry_unassigned_v1_${user.alpha}`,
+        JSON.stringify(unassignedAssignments)
+      );
     }
-  }, [courses, user, coursesLoadedFor]);
+  }, [courses, unassignedAssignments, user, coursesLoadedFor]);
 
   const signUp = async (params: {
     email: string;
@@ -586,6 +714,58 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     return { success: true, url: cacheBustedUrl };
   };
 
+  const updateUnassignedAssignment = (
+    id: string,
+    updates: Partial<UnassignedAssignment>
+  ) => {
+    setUnassignedAssignments((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              ...updates,
+              courseCode:
+                updates.courseCode !== undefined
+                  ? updates.courseCode.toUpperCase()
+                  : item.courseCode,
+            }
+          : item
+      )
+    );
+  };
+
+  const deleteUnassignedAssignment = (id: string) => {
+    setUnassignedAssignments((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const attributeUnassignedAssignment = (
+    id: string,
+    targetCourseCode: string
+  ): boolean => {
+    const sharedTarget = normalizeSharedCourseCode(targetCourseCode);
+    const item = unassignedAssignments.find((u) => u.id === id);
+    const courseExists = courses.some(
+      (c) => normalizeSharedCourseCode(c.code) === sharedTarget
+    );
+    if (!item || !courseExists) return false;
+
+    setCourses((prev) =>
+      prev.map((c) => {
+        if (normalizeSharedCourseCode(c.code) !== sharedTarget) return c;
+        return {
+          ...c,
+          assignments: mergeUnassignedIntoAssignments(
+            c.assignments,
+            [item],
+            c.categories[0]?.id || ""
+          ),
+        };
+      })
+    );
+    setUnassignedAssignments((prev) => prev.filter((u) => u.id !== id));
+    return true;
+  };
+
   const updateAssignment = (
     courseCode: string,
     assignmentId: string,
@@ -641,7 +821,6 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
-  // Strictly scoped by exact course ID (falling back to code) so notes never bleed across classes
   const addAnnouncement = (courseIdOrCode: string, content: string) => {
     const newAnn = {
       id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -694,6 +873,7 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     metadata?: CourseMetadataUpdate
   ) => {
     const targetCode = normalizeCode(courseCode);
+    const sharedTarget = normalizeSharedCourseCode(courseCode);
     const stamp = Date.now();
     const mappedAssignments: Assignment[] = assignments.map((a, idx) => ({
       ...a,
@@ -703,12 +883,31 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
       metadata as Record<string, unknown> | undefined
     ) as CourseMetadataUpdate;
 
+    const matchingUnassigned = unassignedAssignments.filter(
+      (u) => normalizeSharedCourseCode(u.courseCode) === sharedTarget
+    );
+
     setCourses((prev) => {
       const existingIdx = prev.findIndex(
-        (c) => normalizeCode(c.code) === targetCode
+        (c) => normalizeSharedCourseCode(c.code) === sharedTarget
       );
       if (existingIdx >= 0) {
         const target = prev[existingIdx];
+        const nextCategories =
+          categories.length > 0 ? categories : target.categories;
+        const baseAssignments = [
+          ...mappedAssignments,
+          ...target.assignments.filter((a) => a.source !== "Syllabus AI"),
+        ];
+        const finalAssignments =
+          matchingUnassigned.length > 0
+            ? mergeUnassignedIntoAssignments(
+                baseAssignments,
+                matchingUnassigned,
+                nextCategories[0]?.id || ""
+              )
+            : baseAssignments;
+
         const updatedCourse: Course = {
           ...target,
           ...cleanMeta,
@@ -717,21 +916,31 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
             credits !== undefined
               ? credits
               : cleanMeta.credits ?? target.credits,
-          categories: categories.length > 0 ? categories : target.categories,
+          categories: nextCategories,
           gradeScale:
             gradeScale && gradeScale.length > 0
               ? gradeScale
               : target.gradeScale,
-          assignments: [
-            ...mappedAssignments,
-            ...target.assignments.filter((a) => a.source !== "Syllabus AI"),
-          ],
+          assignments: finalAssignments,
           syncSource: "Syllabus AI",
         };
         const copy = [...prev];
         copy[existingIdx] = updatedCourse;
         return copy;
       } else {
+        const nextCategories =
+          categories.length > 0
+            ? categories
+            : [{ id: `cat-${stamp}-1`, name: "Coursework", weight: 100 }];
+        const finalAssignments =
+          matchingUnassigned.length > 0
+            ? mergeUnassignedIntoAssignments(
+                mappedAssignments,
+                matchingUnassigned,
+                nextCategories[0]?.id || ""
+              )
+            : mappedAssignments;
+
         const newCourse: Course = {
           id: `course-${stamp}`,
           code: targetCode,
@@ -751,11 +960,8 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
             gradeScale && gradeScale.length > 0
               ? gradeScale
               : DEFAULT_GRADE_SCALE,
-          categories:
-            categories.length > 0
-              ? categories
-              : [{ id: `cat-${stamp}-1`, name: "Coursework", weight: 100 }],
-          assignments: mappedAssignments,
+          categories: nextCategories,
+          assignments: finalAssignments,
           announcements: [],
           policies: cleanMeta.policies,
           syllabusFileName: cleanMeta.syllabusFileName,
@@ -765,15 +971,30 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
         return [newCourse, ...prev];
       }
     });
+
+    if (matchingUnassigned.length > 0) {
+      setUnassignedAssignments((prev) =>
+        prev.filter((u) => normalizeSharedCourseCode(u.courseCode) !== sharedTarget)
+      );
+    }
   };
 
   const importCalendarEvents = (items: CalendarEventImport[]) => {
     const stamp = Date.now();
-    const preview = mergeCalendarEventsIntoCourses(courses, items, stamp);
-    setCourses(
-      (prev) => mergeCalendarEventsIntoCourses(prev, items, stamp).nextCourses
+    const result = mergeCalendarEventsIntoState(
+      courses,
+      unassignedAssignments,
+      items,
+      stamp
     );
-    return { added: preview.added, updated: preview.updated };
+    setCourses(result.nextCourses);
+    setUnassignedAssignments(result.nextUnassigned);
+    return {
+      added: result.attributedAdded + result.unassignedAdded,
+      updated: result.updated,
+      attributedAdded: result.attributedAdded,
+      unassignedAdded: result.unassignedAdded,
+    };
   };
 
   const mergeGradebookAssignments = (
@@ -856,13 +1077,39 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addNewCourse = (courseData: Omit<Course, "id">) => {
+    const normalizedCourseCode = normalizeCode(courseData.code);
+    const sharedTarget = normalizeSharedCourseCode(normalizedCourseCode);
+    const isCompletedCourse = courseData.status === "completed";
+
+    const matchingUnassigned = isCompletedCourse
+      ? []
+      : unassignedAssignments.filter(
+          (u) => normalizeSharedCourseCode(u.courseCode) === sharedTarget
+        );
+
+    const mergedAssignments =
+      matchingUnassigned.length > 0
+        ? mergeUnassignedIntoAssignments(
+            courseData.assignments || [],
+            matchingUnassigned,
+            courseData.categories[0]?.id || ""
+          )
+        : courseData.assignments || [];
+
     const newCourse: Course = {
       ...courseData,
-      code: normalizeCode(courseData.code),
+      code: normalizedCourseCode,
       status: courseData.status || "active",
+      assignments: mergedAssignments,
       id: `course-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     };
     setCourses((prev) => [newCourse, ...prev]);
+
+    if (matchingUnassigned.length > 0) {
+      setUnassignedAssignments((prev) =>
+        prev.filter((u) => normalizeSharedCourseCode(u.courseCode) !== sharedTarget)
+      );
+    }
   };
 
   const updateCourseMetadata = (
@@ -881,7 +1128,6 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
-  // Post-import category & weight editing — reassigns orphaned assignments safely
   const updateCourseCategories = (
     courseCode: string,
     categories: GradeCategory[]
@@ -971,6 +1217,10 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
         username,
         setUsername,
         courses,
+        unassignedAssignments,
+        updateUnassignedAssignment,
+        deleteUnassignedAssignment,
+        attributeUnassignedAssignment,
         updateAssignment,
         addAssignment,
         deleteAssignment,

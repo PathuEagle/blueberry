@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import ImportCourseModal from "@/components/course/ImportCourseModal";
 import ConnectCalendarModal from "@/components/course/ConnectCalendarModal";
+import SemesterQprSimulator from "@/components/dashboard/SemesterQprSimulator";
 import WeeklyCalendar from "@/components/schedule/WeeklyCalendar";
 
 function formatShortDate(dueDate: string): string {
@@ -24,6 +25,12 @@ function formatShortDate(dueDate: string): string {
   const parsed = new Date(`${dueDate}T00:00:00`);
   if (Number.isNaN(parsed.getTime())) return dueDate;
   return parsed.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function getDateSortTime(dueDate: string): number {
+  if (!dueDate || dueDate === "TBA") return Number.MAX_SAFE_INTEGER;
+  const time = new Date(`${dueDate}T00:00:00`).getTime();
+  return Number.isNaN(time) ? Number.MAX_SAFE_INTEGER : time;
 }
 
 export default function Dashboard() {
@@ -77,7 +84,7 @@ export default function Dashboard() {
         .filter((a) => a.status === "Pending" && a.dueDate && a.dueDate !== "TBA")
         .map((a) => ({ ...a, courseCode: c.code, courseColor: c.accentColor }))
     )
-    .sort((a, b) => new Date(`${a.dueDate}T00:00:00`).getTime() - new Date(`${b.dueDate}T00:00:00`).getTime())
+    .sort((a, b) => getDateSortTime(a.dueDate) - getDateSortTime(b.dueDate))
     .slice(0, 5);
 
   return (
@@ -90,7 +97,8 @@ export default function Dashboard() {
               Welcome back, {username}
             </h1>
             <p className="text-sm text-slate-500 mt-1">
-              Fall 2026 Academic Term • USNA ({user?.alpha ? `Alpha: ${user.alpha}` : "Brigade Portal"})
+              Fall 2026 Academic Term • USNA (
+              {user?.alpha ? `Alpha: ${user.alpha}` : "Brigade Portal"})
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -135,7 +143,7 @@ export default function Dashboard() {
                 </p>
                 <p className="text-xl font-bold text-[#00205B]">{currentQPR}</p>
               </div>
-              <div className="h-8 w-px bg-slate-200"></div>
+              <div className="h-8 w-px bg-slate-200" />
               <div>
                 <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
                   Credits
@@ -157,7 +165,9 @@ export default function Dashboard() {
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-8">
           <section className="xl:col-span-2">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold text-slate-800">Your Enrolled Courses</h2>
+              <h2 className="text-lg font-semibold text-slate-800">
+                Your Enrolled Courses
+              </h2>
             </div>
 
             {coursesWithGrades.length > 0 ? (
@@ -165,7 +175,7 @@ export default function Dashboard() {
                 {coursesWithGrades.map((course) => (
                   <Link
                     key={course.id}
-                    href={`/dashboard/course/${course.code}`}
+                    href={`/dashboard/course/${encodeURIComponent(course.code)}`}
                     className="group flex flex-col bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden hover:shadow-md hover:border-slate-300 transition-all"
                   >
                     <div
@@ -190,8 +200,12 @@ export default function Dashboard() {
                     <div className="p-5 flex-1 flex flex-col justify-between bg-white">
                       <div className="flex justify-between items-start mb-4">
                         <div>
-                          <p className="text-sm font-semibold text-slate-900">{course.code}</p>
-                          <p className="text-xs text-slate-500 mt-0.5">{course.instructor}</p>
+                          <p className="text-sm font-semibold text-slate-900">
+                            {course.code}
+                          </p>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {course.instructor}
+                          </p>
                           {course.syncSource && (
                             <span className="inline-block mt-1.5 text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
                               Source: {course.syncSource}
@@ -230,7 +244,9 @@ export default function Dashboard() {
                           <Clock className="w-3.5 h-3.5" />
                           {course.schedule}
                         </span>
-                        <span className="font-medium text-slate-600">{course.room}</span>
+                        <span className="font-medium text-slate-600">
+                          {course.room}
+                        </span>
                       </div>
                     </div>
                   </Link>
@@ -239,10 +255,17 @@ export default function Dashboard() {
             ) : (
               <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center space-y-3">
                 <BookOpen className="w-10 h-10 text-slate-400 mx-auto" />
-                <h3 className="text-base font-semibold text-slate-800">No courses added yet</h3>
+                <h3 className="text-base font-semibold text-slate-800">
+                  No courses added yet
+                </h3>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Click <strong className="text-slate-700">Import Course via Syllabus</strong> or{" "}
-                  <strong className="text-slate-700">Connect LMS (.ics)</strong> above to populate your classes and deadlines.
+                  Click{" "}
+                  <strong className="text-slate-700">
+                    Import Course via Syllabus
+                  </strong>{" "}
+                  or{" "}
+                  <strong className="text-slate-700">Connect LMS (.ics)</strong>{" "}
+                  above to populate your classes and deadlines.
                 </p>
               </div>
             )}
@@ -253,7 +276,9 @@ export default function Dashboard() {
             <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-6 sticky top-20">
               <div className="flex items-center gap-2 mb-6">
                 <AlertCircle className="w-5 h-5 text-amber-500" />
-                <h2 className="text-lg font-semibold text-slate-800">Upcoming Deadlines</h2>
+                <h2 className="text-lg font-semibold text-slate-800">
+                  Upcoming Deadlines
+                </h2>
               </div>
 
               {upcomingAssignments.length > 0 ? (
@@ -285,12 +310,17 @@ export default function Dashboard() {
                 </div>
               ) : (
                 <div className="text-center py-8">
-                  <p className="text-sm text-slate-500">You&apos;re all caught up!</p>
+                  <p className="text-sm text-slate-500">
+                    You&apos;re all caught up!
+                  </p>
                 </div>
               )}
             </div>
           </aside>
         </div>
+
+        {/* Semester QPR What-If Simulator */}
+        <SemesterQprSimulator />
 
         {/* Weekly Schedule Grid + Pinned Deadlines + View Source Drawer */}
         <section>

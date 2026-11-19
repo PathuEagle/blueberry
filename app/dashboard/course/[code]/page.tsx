@@ -6,6 +6,7 @@ import AssignmentsToolbar from "@/components/course/AssignmentsToolbar";
 import { useParams } from "next/navigation";
 import { useBlueberry } from "@/lib/store";
 import { Assignment, calculateCourseGrade } from "@/lib/types";
+import FinalExamSolver from "@/components/course/FinalExamSolver";
 import GradesTab from "@/components/course/GradesTab";
 import SyllabusTab from "@/components/course/SyllabusTab";
 import GradebookImportModal from "@/components/course/GradebookImportModal";
@@ -906,7 +907,12 @@ export default function CourseWorkspacePage() {
         )}
 
         {/* TAB 3: GRADES & WHAT-IF */}
-        {activeTab === "grades" && <GradesTab course={course} />}
+        {activeTab === "grades" && (
+          <div className="space-y-6">
+            <FinalExamSolver course={course} />
+            <GradesTab course={course} />
+          </div>
+        )}
 
         {/* TAB 4: SYLLABUS AI */}
         {activeTab === "syllabus" && (

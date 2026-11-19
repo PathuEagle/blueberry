@@ -1,4 +1,7 @@
+import dns from "node:dns";
 import { NextResponse } from "next/server";
+
+dns.setDefaultResultOrder("ipv4first");
 
 interface ChatTurn {
   role: "user" | "assistant";
@@ -37,6 +40,16 @@ interface GeminiResponse {
   candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
 }
 
+function describeError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (
+    err as Error & { cause?: { code?: string; message?: string } }
+  ).cause;
+  const code = cause?.code ? `[${cause.code}] ` : "";
+  const causeMsg = cause?.message ? ` (${cause.message})` : "";
+  return `${code}${err.message}${causeMsg}`;
+}
+
 export async function POST(req: Request) {
   try {
     const body = (await req.json()) as {
@@ -46,8 +59,10 @@ export async function POST(req: Request) {
       dayOfWeek?: string;
     };
 
-    const messages = Array.isArray(body.messages) ? body.messages.slice(-10) : [];
-    const coursesContext = Array.isArray(body.coursesContext) ? body.coursesContext : [];
+    const messages = Array.isArray(body.messages) ? body.messages.slice(-8) : [];
+    const coursesContext = Array.isArray(body.coursesContext)
+      ? body.coursesContext
+      : [];
     const todayIso = body.todayIso || new Date().toISOString().slice(0, 10);
     const dayOfWeek = body.dayOfWeek || "";
 
@@ -66,40 +81,31 @@ export async function POST(req: Request) {
       );
     }
 
-    const systemPrompt = `You are "Ask Blueberry", a grounded academic & schedule assistant for a Midshipman at the United States Naval Academy (USNA).
+    const systemPrompt = `You are "Ask Blueberry", a fast, grounded academic & schedule assistant for a USNA Midshipman.
 
-TODAY'S DATE: ${todayIso}${dayOfWeek ? ` (${dayOfWeek})` : ""} (Annapolis, MD / America/New_York)
+TODAY'S DATE: ${todayIso}${dayOfWeek ? ` (${dayOfWeek})` : ""} (America/New_York)
 
 STUDENT'S LIVE COURSE DATA (JSON):
 ${JSON.stringify(coursesContext)}
 
-STRICT RULES:
-1. Answer ONLY using the live course data above. Never invent dates, policies, office hours, rooms, or grades that are not present in the JSON.
-2. If a requested detail (e.g., a late policy or office hours) is missing from a course, clearly state that it isn't saved in Blueberry yet and suggest uploading the syllabus or clicking "Edit Course".
-3. Be concise, direct, and easy to scan (use short bullet points with dates and course codes when listing deadlines or policies).
-4. Include "citations" whenever you reference a syllabus policy, sourceQuote, or specific course detail.
-5. ACTIONS: Only populate "proposedAction" if the user EXPLICITLY asks to modify their schedule or grades (e.g., "add a quiz", "mark Exam 2 submitted", "move Lab 4 to Friday", "log 95/100 on Quiz 6").
-   - For updates, ALWAYS copy the exact "id" from the JSON into "assignmentId" and the exact "code" into "courseCode".
-   - Convert relative dates ("next Friday", "tomorrow") into exact "YYYY-MM-DD" using TODAY'S DATE above.
-   - If the user is only asking a question, set "proposedAction": null.
+RULES:
+1. Answer ONLY from the JSON above. Never invent dates, policies, office hours, or grades.
+2. If a detail is missing, say it isn't saved in Blueberry yet and suggest uploading the syllabus or clicking "Edit Course".
+3. Be concise and scannable (short bullet points with dates and course codes).
+4. Include "citations" whenever referencing a syllabus policy or sourceQuote.
+5. Only set "proposedAction" when the user explicitly asks to add/update an assignment, date, status, or grade. Copy exact "id" and "code" from the JSON. Otherwise set "proposedAction": null.
 
-Return ONLY valid JSON matching this schema:
+Return ONLY valid JSON:
 {
-  "reply": "string (concise plain text or bullet points using '-')",
-  "citations": [
-    {
-      "courseCode": "string",
-      "label": "short label e.g. Late Policy or Exam #2 (p. 2)",
-      "quote": "optional short verbatim quote from the JSON"
-    }
-  ],
+  "reply": "string",
+  "citations": [{ "courseCode": "string", "label": "string", "quote": "optional string" }],
   "proposedAction": null | {
     "type": "add_assignment" | "update_assignment_status" | "update_assignment_date" | "update_assignment_grade",
-    "summary": "short 1-line human description of what will change",
-    "courseCode": "exact course code from JSON",
-    "assignmentId": "exact assignment id when updating an existing item",
+    "summary": "1-line description",
+    "courseCode": "exact code",
+    "assignmentId": "exact id if updating",
     "title": "assignment title",
-    "categoryName": "matching category name when adding",
+    "categoryName": "matching category name if adding",
     "dueDate": "YYYY-MM-DD",
     "dueTime": "HH:MM",
     "pointsEarned": 95,
@@ -128,7 +134,19 @@ Return ONLY valid JSON matching this schema:
       ])
     );
 
-    const callModel = async (model: string) => {
+    const callModel = async (
+      model: string,
+      useThinkingConfig = true
+    ): Promise<{ ok: boolean; status: number; data?: GeminiResponse; detail?: string }> => {
+      const supportsThinkingLevel = /^gemini-(?:3|4)/i.test(model);
+      const generationConfig: Record<string, unknown> = {
+        responseMimeType: "application/json",
+        maxOutputTokens: 1200,
+      };
+      if (useThinkingConfig && supportsThinkingLevel) {
+        generationConfig.thinkingConfig = { thinkingLevel: "low" };
+      }
+
       try {
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -138,12 +156,10 @@ Return ONLY valid JSON matching this schema:
               "Content-Type": "application/json",
               "x-goog-api-key": apiKey,
             },
-            signal: AbortSignal.timeout(30000),
+            signal: AbortSignal.timeout(25000),
             body: JSON.stringify({
               contents: [{ role: "user", parts }],
-              generationConfig: {
-                responseMimeType: "application/json",
-              },
+              generationConfig,
             }),
           }
         );
@@ -151,14 +167,27 @@ Return ONLY valid JSON matching this schema:
         if (res.ok) {
           return { ok: true, status: res.status, data: (await res.json()) as GeminiResponse };
         }
+
         const rawErr = await res.text();
-        return { ok: false, status: res.status, detail: rawErr.slice(0, 250) };
+        // If this model rejects thinkingConfig, retry once cleanly without it
+        if (res.status === 400 && useThinkingConfig && /thinking/i.test(rawErr)) {
+          return callModel(model, false);
+        }
+
+        let detail = rawErr.slice(0, 250);
+        try {
+          const parsedErr = JSON.parse(rawErr) as { error?: { message?: string } };
+          if (parsedErr?.error?.message) detail = parsedErr.error.message;
+        } catch {
+          // keep raw snippet
+        }
+
+        console.error(`[assistant] ${model} HTTP ${res.status}:`, detail);
+        return { ok: false, status: res.status, detail };
       } catch (err) {
-        return {
-          ok: false,
-          status: 0,
-          detail: err instanceof Error ? err.message : String(err),
-        };
+        const detail = describeError(err);
+        console.error(`[assistant] ${model} failed:`, detail);
+        return { ok: false, status: 0, detail };
       }
     };
 
@@ -174,17 +203,69 @@ Return ONLY valid JSON matching this schema:
       }
       lastStatus = attempt.status;
       lastDetail = attempt.detail || "";
-      if (attempt.status && ![404, 429, 500, 503].includes(attempt.status)) break;
+      // Stop immediately on auth/network/TLS failures instead of timing out 3x
+      if (attempt.status === 0 || ![404, 429, 500, 503].includes(attempt.status)) {
+        break;
+      }
+    }
+
+    // Auto-discover an available fast model if hardcoded names 404
+    if (!geminiJson && lastStatus === 404) {
+      try {
+        const listRes = await fetch(
+          "https://generativelanguage.googleapis.com/v1beta/models",
+          {
+            headers: { "x-goog-api-key": apiKey },
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        if (listRes.ok) {
+          const listData = (await listRes.json()) as {
+            models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+          };
+          const discovered = (listData.models || [])
+            .filter(
+              (m) =>
+                m.name &&
+                m.supportedGenerationMethods?.includes("generateContent") &&
+                /gemini/i.test(m.name) &&
+                !/embedding|tts|image|audio|live|aqa/i.test(m.name)
+            )
+            .sort(
+              (a, b) =>
+                Number(/flash/i.test(b.name || "")) -
+                Number(/flash/i.test(a.name || ""))
+            )
+            .map((m) => (m.name || "").replace(/^models\//, ""))
+            .find((name) => !modelsToTry.includes(name));
+
+          if (discovered) {
+            const retry = await callModel(discovered, false);
+            if (retry.ok && retry.data) {
+              geminiJson = retry.data;
+            } else {
+              lastStatus = retry.status;
+              lastDetail = retry.detail || lastDetail;
+            }
+          }
+        }
+      } catch (discoverErr) {
+        console.error("[assistant] model discovery failed:", describeError(discoverErr));
+      }
     }
 
     if (!geminiJson) {
       return NextResponse.json(
-        { error: `Assistant request failed (${lastStatus || "network"}): ${lastDetail}` },
+        {
+          error: `Assistant failed (${lastStatus || "network/timeout"}): ${lastDetail}`,
+        },
         { status: 502 }
       );
     }
 
-    const rawText = String(geminiJson.candidates?.[0]?.content?.parts?.[0]?.text || "{}")
+    const rawText = String(
+      geminiJson.candidates?.[0]?.content?.parts?.[0]?.text || "{}"
+    )
       .replace(/^```(?:json)?\s*/i, "")
       .replace(/\s*```$/i, "")
       .trim();
@@ -197,7 +278,6 @@ Return ONLY valid JSON matching this schema:
       proposedAction: parsed.proposedAction || null,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Assistant error.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: describeError(err) }, { status: 500 });
   }
 }

@@ -115,7 +115,7 @@ export default function ImportCourseModal({
   const handleAnalyze = async () => {
     setError(null);
     if (mode === "file" && !selectedFile) {
-      setError("Drop a PDF, screenshot, or text file first.");
+      setError("Drop a PDF, Word doc, screenshot, or text file first.");
       return;
     }
     if (mode === "paste" && rawText.trim().length < 30) {
@@ -274,6 +274,21 @@ export default function ImportCourseModal({
     handleClose();
   };
 
+  const handleDeleteAssignment = (tempId: string) => {
+    if (!parsed) return;
+    if (expandedSourceId === tempId) setExpandedSourceId(null);
+    setParsed({
+      ...parsed,
+      assignments: parsed.assignments.filter((item) => item.tempId !== tempId),
+    });
+  };
+
+  const handleDeleteAllAssignments = () => {
+    if (!parsed) return;
+    setExpandedSourceId(null);
+    setParsed({ ...parsed, assignments: [] });
+  };
+
   const totalWeight = parsed
     ? parsed.categories.reduce((acc, c) => acc + (Number(c.weight) || 0), 0)
     : 0;
@@ -296,7 +311,7 @@ export default function ImportCourseModal({
                 Syllabus Intelligence Import
               </h2>
               <p className="text-xs text-slate-500">
-                Drop a PDF, screenshot, or photo — verify every extracted date against its source line.
+                Drop a PDF, Word doc, or screenshot — keep or permanently delete any extracted deadlines before creating the course.
               </p>
             </div>
           </div>
@@ -325,7 +340,7 @@ export default function ImportCourseModal({
                       : "text-slate-500 hover:text-slate-800"
                   }`}
                 >
-                  Upload PDF / Screenshot / Photo
+                  Upload PDF / Word / Screenshot
                 </button>
                 <button
                   type="button"
@@ -365,7 +380,7 @@ export default function ImportCourseModal({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md"
+                    accept=".pdf,.docx,.doc,.odt,.xlsx,.xls,.pptx,.png,.jpg,.jpeg,.webp,.heic,.txt,.md"
                     className="hidden"
                     onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
                   />
@@ -396,7 +411,7 @@ export default function ImportCourseModal({
                           Drop your syllabus here, or click to browse
                         </p>
                         <p className="text-xs text-slate-500 mt-1">
-                          Supports PDF, PNG/JPG screenshots, phone photos, and TXT files
+                          Supports PDF, Word (.docx/.doc), Excel, PowerPoint, PNG/JPG screenshots, and TXT files
                         </p>
                       </div>
                     </div>
@@ -466,7 +481,7 @@ export default function ImportCourseModal({
             </div>
           )}
 
-          {/* STAGE 3: DORMWAY-STYLE REVIEW & SOURCE CHECK */}
+          {/* STAGE 3: REVIEW & SOURCE CHECK */}
           {stage === "review" && parsed && (
             <div className="space-y-6">
               {/* Warnings Banner */}
@@ -484,13 +499,13 @@ export default function ImportCourseModal({
                 </div>
               )}
 
-              {/* Top Summary Cards: Course Identity + People & Schedule */}
+              {/* Top Summary Cards: Course Identity + Instructor & Policies */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="rounded-xl border border-slate-200 p-4 space-y-3">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                     Course Identity
                   </p>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-4 gap-2">
                     <div>
                       <label className="text-[11px] text-slate-500">Code</label>
                       <input
@@ -515,6 +530,26 @@ export default function ImportCourseModal({
                           })
                         }
                         className="w-full mt-0.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-slate-500">Credits</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={6}
+                        step="0.5"
+                        value={parsed.course.credits}
+                        onChange={(e) =>
+                          setParsed({
+                            ...parsed,
+                            course: {
+                              ...parsed.course,
+                              credits: Number(e.target.value) || 3,
+                            },
+                          })
+                        }
+                        className="w-full mt-0.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-900"
                       />
                     </div>
                   </div>
@@ -548,28 +583,74 @@ export default function ImportCourseModal({
                   </div>
                 </div>
 
-                {/* People & Policies Card */}
+                {/* Editable Instructor & Policies Card */}
                 <div className="rounded-xl border border-slate-200 p-4 space-y-2.5">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                     Instructor &amp; Policies
                   </p>
-                  <div className="text-xs space-y-1 text-slate-700">
-                    <p>
-                      <span className="font-semibold text-slate-900">Instructor:</span>{" "}
-                      {parsed.course.instructor || "Not listed"}{" "}
-                      {parsed.course.instructorEmail && (
-                        <span className="text-slate-500">
-                          ({parsed.course.instructorEmail})
-                        </span>
-                      )}
-                    </p>
-                    {(parsed.course.officeLocation || parsed.course.officeHours) && (
-                      <p>
-                        <span className="font-semibold text-slate-900">Office:</span>{" "}
-                        {parsed.course.officeLocation}{" "}
-                        {parsed.course.officeHours && `• ${parsed.course.officeHours}`}
-                      </p>
-                    )}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[11px] text-slate-500">Instructor</label>
+                      <input
+                        value={parsed.course.instructor}
+                        onChange={(e) =>
+                          setParsed({
+                            ...parsed,
+                            course: { ...parsed.course, instructor: e.target.value },
+                          })
+                        }
+                        placeholder="Faculty"
+                        className="w-full mt-0.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-slate-500">Email</label>
+                      <input
+                        value={parsed.course.instructorEmail}
+                        onChange={(e) =>
+                          setParsed({
+                            ...parsed,
+                            course: {
+                              ...parsed.course,
+                              instructorEmail: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="name@usna.edu"
+                        className="w-full mt-0.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-slate-500">Office</label>
+                      <input
+                        value={parsed.course.officeLocation}
+                        onChange={(e) =>
+                          setParsed({
+                            ...parsed,
+                            course: {
+                              ...parsed.course,
+                              officeLocation: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="Hall & Room"
+                        className="w-full mt-0.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-slate-500">Office Hours</label>
+                      <input
+                        value={parsed.course.officeHours}
+                        onChange={(e) =>
+                          setParsed({
+                            ...parsed,
+                            course: { ...parsed.course, officeHours: e.target.value },
+                          })
+                        }
+                        placeholder="EI hours"
+                        className="w-full mt-0.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-800"
+                      />
+                    </div>
                   </div>
                   {(parsed.policies.latePolicy || parsed.policies.dropPolicy) && (
                     <div className="mt-2 rounded-lg bg-slate-50 border border-slate-200/80 p-2.5 text-[11px] text-slate-700 space-y-1">
@@ -680,106 +761,135 @@ export default function ImportCourseModal({
 
               {/* Source-Linked Key Dates & Deliverables */}
               <div className="rounded-xl border border-slate-200 overflow-hidden">
-                <div className="flex items-center justify-between px-4 py-3 bg-slate-50 border-b border-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-slate-50 border-b border-slate-200">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    Extracted Deadlines ({selectedCount} of {parsed.assignments.length} selected)
+                    Extracted Deadlines ({selectedCount} of {parsed.assignments.length} kept)
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const allSelected = selectedCount === parsed.assignments.length;
-                      setParsed({
-                        ...parsed,
-                        assignments: parsed.assignments.map((a) => ({
-                          ...a,
-                          selected: !allSelected,
-                        })),
-                      });
-                    }}
-                    className="text-xs font-semibold text-[#00205B] hover:underline cursor-pointer"
-                  >
-                    {selectedCount === parsed.assignments.length
-                      ? "Deselect All"
-                      : "Select All"}
-                  </button>
+                  {parsed.assignments.length > 0 && (
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allSelected = selectedCount === parsed.assignments.length;
+                          setParsed({
+                            ...parsed,
+                            assignments: parsed.assignments.map((a) => ({
+                              ...a,
+                              selected: !allSelected,
+                            })),
+                          });
+                        }}
+                        className="text-xs font-semibold text-[#00205B] hover:underline cursor-pointer"
+                      >
+                        {selectedCount === parsed.assignments.length
+                          ? "Deselect All"
+                          : "Select All"}
+                      </button>
+                      <span className="text-slate-300">|</span>
+                      <button
+                        type="button"
+                        onClick={handleDeleteAllAssignments}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 hover:underline cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete All (Skip Assignments)
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
-                  {parsed.assignments.map((asg, idx) => {
-                    const isSourceOpen = expandedSourceId === asg.tempId;
-                    return (
-                      <div key={asg.tempId} className="px-4 py-2.5 hover:bg-slate-50/70">
-                        <div className="flex items-center gap-3">
-                          <input
-                            type="checkbox"
-                            checked={asg.selected}
-                            onChange={(e) => {
-                              const next = [...parsed.assignments];
-                              next[idx] = { ...asg, selected: e.target.checked };
-                              setParsed({ ...parsed, assignments: next });
-                            }}
-                            className="rounded border-slate-300 text-[#00205B]"
-                          />
+                {parsed.assignments.length > 0 ? (
+                  <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                    {parsed.assignments.map((asg, idx) => {
+                      const isSourceOpen = expandedSourceId === asg.tempId;
+                      return (
+                        <div key={asg.tempId} className="px-4 py-2.5 hover:bg-slate-50/70">
+                          <div className="flex items-center gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={asg.selected}
+                              onChange={(e) => {
+                                const next = [...parsed.assignments];
+                                next[idx] = { ...asg, selected: e.target.checked };
+                                setParsed({ ...parsed, assignments: next });
+                              }}
+                              className="rounded border-slate-300 text-[#00205B]"
+                              title="Keep or skip this assignment"
+                            />
 
-                          <input
-                            value={asg.title}
-                            onChange={(e) => {
-                              const next = [...parsed.assignments];
-                              next[idx] = { ...asg, title: e.target.value };
-                              setParsed({ ...parsed, assignments: next });
-                            }}
-                            className="flex-1 text-xs font-semibold text-slate-900 bg-transparent focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#00205B] rounded px-1 py-0.5"
-                          />
+                            <input
+                              value={asg.title}
+                              onChange={(e) => {
+                                const next = [...parsed.assignments];
+                                next[idx] = { ...asg, title: e.target.value };
+                                setParsed({ ...parsed, assignments: next });
+                              }}
+                              className="flex-1 text-xs font-semibold text-slate-900 bg-transparent focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#00205B] rounded px-1 py-0.5"
+                            />
 
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-slate-100 text-slate-600">
-                            {asg.type}
-                          </span>
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-slate-100 text-slate-600">
+                              {asg.type}
+                            </span>
 
-                          <input
-                            type="date"
-                            value={asg.dueDate}
-                            onChange={(e) => {
-                              const next = [...parsed.assignments];
-                              next[idx] = { ...asg, dueDate: e.target.value };
-                              setParsed({ ...parsed, assignments: next });
-                            }}
-                            className="text-xs text-slate-700 border border-slate-200 rounded-md px-2 py-1"
-                          />
+                            <input
+                              type="date"
+                              value={asg.dueDate}
+                              onChange={(e) => {
+                                const next = [...parsed.assignments];
+                                next[idx] = { ...asg, dueDate: e.target.value };
+                                setParsed({ ...parsed, assignments: next });
+                              }}
+                              className="text-xs text-slate-700 border border-slate-200 rounded-md px-2 py-1"
+                            />
 
-                          {asg.sourceQuote && (
+                            {asg.sourceQuote && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedSourceId(isSourceOpen ? null : asg.tempId)
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                                  isSourceOpen
+                                    ? "bg-[#00205B] text-white"
+                                    : "bg-blue-50 text-[#00205B] hover:bg-blue-100"
+                                }`}
+                                title="Verify against exact syllabus line"
+                              >
+                                <Eye className="w-3 h-3" />
+                                Source
+                              </button>
+                            )}
+
                             <button
                               type="button"
-                              onClick={() =>
-                                setExpandedSourceId(isSourceOpen ? null : asg.tempId)
-                              }
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
-                                isSourceOpen
-                                  ? "bg-[#00205B] text-white"
-                                  : "bg-blue-50 text-[#00205B] hover:bg-blue-100"
-                              }`}
-                              title="Verify against exact syllabus line"
+                              onClick={() => handleDeleteAssignment(asg.tempId)}
+                              className="p-1 text-slate-300 hover:text-red-500 transition cursor-pointer"
+                              title="Permanently delete this assignment"
                             >
-                              <Eye className="w-3 h-3" />
-                              Source
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
+                          </div>
+
+                          {/* View Source citation drawer */}
+                          {isSourceOpen && asg.sourceQuote && (
+                            <div className="mt-2 ml-7 rounded-lg bg-slate-900 text-slate-100 px-3 py-2 text-[11px] flex items-start justify-between gap-3">
+                              <p className="font-mono leading-relaxed">
+                                &ldquo;{asg.sourceQuote}&rdquo;
+                              </p>
+                              <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-300">
+                                {parsed.fileName} • p.{asg.sourcePage}
+                              </span>
+                            </div>
                           )}
                         </div>
-
-                        {/* DormWay-style View Source citation drawer */}
-                        {isSourceOpen && asg.sourceQuote && (
-                          <div className="mt-2 ml-7 rounded-lg bg-slate-900 text-slate-100 px-3 py-2 text-[11px] flex items-start justify-between gap-3">
-                            <p className="font-mono leading-relaxed">
-                              &ldquo;{asg.sourceQuote}&rdquo;
-                            </p>
-                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-300">
-                              {parsed.fileName} • p.{asg.sourcePage}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="px-4 py-8 text-center text-xs text-slate-500">
+                    No syllabus assignments will be imported. Your course details, policies, and grade weights will still be saved — you can scan your Blackboard gradebook inside the course anytime.
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -802,7 +912,9 @@ export default function ImportCourseModal({
                 className="inline-flex items-center gap-2 rounded-xl bg-[#00205B] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#001845] transition shadow-sm cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4 text-[#C5A922]" />
-                Import {selectedCount} Deadlines &amp; Course Plan
+                {selectedCount > 0
+                  ? `Import ${selectedCount} Deadline${selectedCount === 1 ? "" : "s"} & Course Plan`
+                  : "Create Course (Weights & Info Only)"}
               </button>
             </>
           ) : (

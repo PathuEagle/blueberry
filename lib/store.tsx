@@ -11,6 +11,14 @@ import {
   CoursePolicy,
 } from "./types";
 
+export function normalizeAssignmentTitle(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/#/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
 export interface CourseMetadataUpdate {
   name?: string;
   credits?: number;
@@ -58,6 +66,11 @@ interface BlueberryContextType {
     metadata?: CourseMetadataUpdate
   ) => void;
   importCalendarEvents: (items: CalendarEventImport[]) => { added: number; updated: number };
+  mergeGradebookAssignments: (
+    courseCode: string,
+    items: Omit<Assignment, "id">[],
+    options?: { fillMissingGrades?: boolean }
+  ) => { added: number; skipped: number; updated: number };
   addNewCourse: (course: Omit<Course, "id">) => void;
   updateCourseMetadata: (courseCode: string, updates: CourseMetadataUpdate) => void;
 }
@@ -83,6 +96,14 @@ const AUTHORIZED_USERS: Record<
 
 const BlueberryContext = createContext<BlueberryContextType | undefined>(undefined);
 
+function normalizeCode(code: string): string {
+  try {
+    return decodeURIComponent(code).trim().toUpperCase();
+  } catch {
+    return code.trim().toUpperCase();
+  }
+}
+
 function stripEmpty<T extends Record<string, unknown>>(obj?: T): Partial<T> {
   if (!obj) return {};
   const cleaned: Record<string, unknown> = {};
@@ -105,10 +126,10 @@ function mergeCalendarEventsIntoCourses(
   const nextCourses = prev.map((c) => ({ ...c, assignments: [...c.assignments] }));
 
   items.forEach((item, idx) => {
-    const code = item.courseCode.trim().toUpperCase();
+    const code = normalizeCode(item.courseCode);
     if (!code || !item.title.trim()) return;
 
-    let targetCourse = nextCourses.find((c) => c.code.toUpperCase() === code);
+    let targetCourse = nextCourses.find((c) => normalizeCode(c.code) === code);
     if (!targetCourse) {
       targetCourse = {
         id: `course-ics-${stamp}-${idx}`,
@@ -129,9 +150,9 @@ function mergeCalendarEventsIntoCourses(
       nextCourses.unshift(targetCourse);
     }
 
-    const normalizedTitle = item.title.trim().toLowerCase();
+    const normalizedTitle = normalizeAssignmentTitle(item.title);
     const existingIdx = targetCourse.assignments.findIndex(
-      (a) => a.title.trim().toLowerCase() === normalizedTitle
+      (a) => normalizeAssignmentTitle(a.title) === normalizedTitle
     );
 
     if (existingIdx >= 0) {
@@ -213,11 +234,17 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     }
   }, [courses, user, coursesLoadedFor]);
 
-  const login = async (email: string, password: string): Promise<{ success: boolean; error?: string }> => {
+  const login = async (
+    email: string,
+    password: string
+  ): Promise<{ success: boolean; error?: string }> => {
     const cleanEmail = email.trim().toLowerCase();
 
     if (!cleanEmail.endsWith("@usna.edu") && !cleanEmail.endsWith("@midn.usna.edu")) {
-      return { success: false, error: "Please enter a valid USNA email address (e.g. mXXXXXX@usna.edu)." };
+      return {
+        success: false,
+        error: "Please enter a valid USNA email address (e.g. mXXXXXX@usna.edu).",
+      };
     }
 
     const account = AUTHORIZED_USERS[cleanEmail];
@@ -243,13 +270,20 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
   };
 
-  const updateAssignment = (courseCode: string, assignmentId: string, updates: Partial<Assignment>) => {
+  const updateAssignment = (
+    courseCode: string,
+    assignmentId: string,
+    updates: Partial<Assignment>
+  ) => {
+    const target = normalizeCode(courseCode);
     setCourses((prev) =>
       prev.map((c) => {
-        if (c.code.toUpperCase() === courseCode.toUpperCase()) {
+        if (normalizeCode(c.code) === target) {
           return {
             ...c,
-            assignments: c.assignments.map((a) => (a.id === assignmentId ? { ...a, ...updates } : a)),
+            assignments: c.assignments.map((a) =>
+              a.id === assignmentId ? { ...a, ...updates } : a
+            ),
           };
         }
         return c;
@@ -258,10 +292,11 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addAssignment = (courseCode: string, assignmentData: Omit<Assignment, "id">) => {
+    const target = normalizeCode(courseCode);
     const newId = `asg-custom-${Date.now()}`;
     setCourses((prev) =>
       prev.map((c) => {
-        if (c.code.toUpperCase() === courseCode.toUpperCase()) {
+        if (normalizeCode(c.code) === target) {
           return {
             ...c,
             assignments: [{ ...assignmentData, id: newId }, ...c.assignments],
@@ -273,9 +308,10 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteAssignment = (courseCode: string, assignmentId: string) => {
+    const target = normalizeCode(courseCode);
     setCourses((prev) =>
       prev.map((c) => {
-        if (c.code.toUpperCase() === courseCode.toUpperCase()) {
+        if (normalizeCode(c.code) === target) {
           return {
             ...c,
             assignments: c.assignments.filter((a) => a.id !== assignmentId),
@@ -287,15 +323,20 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addAnnouncement = (courseCode: string, content: string) => {
+    const target = normalizeCode(courseCode);
     const newAnn = {
       id: `ann-${Date.now()}`,
       author: username,
-      date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
+      date: new Date().toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      }),
       content,
     };
     setCourses((prev) =>
       prev.map((c) => {
-        if (c.code.toUpperCase() === courseCode.toUpperCase()) {
+        if (normalizeCode(c.code) === target) {
           return { ...c, announcements: [newAnn, ...c.announcements] };
         }
         return c;
@@ -312,15 +353,18 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     credits?: number,
     metadata?: CourseMetadataUpdate
   ) => {
+    const targetCode = normalizeCode(courseCode);
     const stamp = Date.now();
     const mappedAssignments: Assignment[] = assignments.map((a, idx) => ({
       ...a,
       id: `sy-imported-${stamp}-${idx}`,
     }));
-    const cleanMeta = stripEmpty(metadata as Record<string, unknown> | undefined) as CourseMetadataUpdate;
+    const cleanMeta = stripEmpty(
+      metadata as Record<string, unknown> | undefined
+    ) as CourseMetadataUpdate;
 
     setCourses((prev) => {
-      const existingIdx = prev.findIndex((c) => c.code.toUpperCase() === courseCode.toUpperCase());
+      const existingIdx = prev.findIndex((c) => normalizeCode(c.code) === targetCode);
       if (existingIdx >= 0) {
         const target = prev[existingIdx];
         const updatedCourse: Course = {
@@ -342,8 +386,8 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
       } else {
         const newCourse: Course = {
           id: `course-${stamp}`,
-          code: courseCode.toUpperCase(),
-          name: newCourseName || cleanMeta.name || courseCode.toUpperCase(),
+          code: targetCode,
+          name: newCourseName || cleanMeta.name || targetCode,
           section: cleanMeta.section || "Sec 01",
           instructor: cleanMeta.instructor || "Faculty",
           instructorEmail: cleanMeta.instructorEmail,
@@ -355,7 +399,9 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
           accentColor: cleanMeta.accentColor || "#00205B",
           gradeScale: gradeScale && gradeScale.length > 0 ? gradeScale : DEFAULT_GRADE_SCALE,
           categories:
-            categories.length > 0 ? categories : [{ id: `cat-${stamp}-1`, name: "Coursework", weight: 100 }],
+            categories.length > 0
+              ? categories
+              : [{ id: `cat-${stamp}-1`, name: "Coursework", weight: 100 }],
           assignments: mappedAssignments,
           announcements: [],
           policies: cleanMeta.policies,
@@ -375,19 +421,95 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     return { added: preview.added, updated: preview.updated };
   };
 
+  const mergeGradebookAssignments = (
+    courseCode: string,
+    items: Omit<Assignment, "id">[],
+    options?: { fillMissingGrades?: boolean }
+  ) => {
+    const target = normalizeCode(courseCode);
+    const fillMissing = Boolean(options?.fillMissingGrades);
+    const stamp = Date.now();
+
+    const applyMerge = (list: Course[]) => {
+      let added = 0;
+      let skipped = 0;
+      let updated = 0;
+
+      const nextCourses = list.map((course) => {
+        if (normalizeCode(course.code) !== target) return course;
+
+        const existingAssignments = [...course.assignments];
+        const existingIndexByKey = new Map<string, number>();
+        existingAssignments.forEach((a, idx) => {
+          existingIndexByKey.set(normalizeAssignmentTitle(a.title), idx);
+        });
+
+        const toAppend: Assignment[] = [];
+
+        items.forEach((item, idx) => {
+          const key = normalizeAssignmentTitle(item.title);
+          if (!key) return;
+
+          const existingIdx = existingIndexByKey.get(key);
+          if (existingIdx !== undefined) {
+            if (existingIdx >= 0) {
+              const current = existingAssignments[existingIdx];
+              if (fillMissing && current.pointsEarned === null && item.pointsEarned !== null) {
+                existingAssignments[existingIdx] = {
+                  ...current,
+                  pointsEarned: item.pointsEarned,
+                  pointsPossible: item.pointsPossible || current.pointsPossible,
+                  status: "Graded",
+                };
+                updated++;
+              } else {
+                skipped++;
+              }
+            } else {
+              skipped++;
+            }
+          } else {
+            existingIndexByKey.set(key, -1);
+            toAppend.push({
+              ...item,
+              id: `asg-gb-${stamp}-${idx}`,
+            });
+            added++;
+          }
+        });
+
+        return {
+          ...course,
+          assignments: [...existingAssignments, ...toAppend],
+        };
+      });
+
+      return { nextCourses, added, skipped, updated };
+    };
+
+    const preview = applyMerge(courses);
+    setCourses((prev) => applyMerge(prev).nextCourses);
+    return { added: preview.added, skipped: preview.skipped, updated: preview.updated };
+  };
+
   const addNewCourse = (courseData: Omit<Course, "id">) => {
     const newCourse: Course = {
       ...courseData,
+      code: normalizeCode(courseData.code),
       id: `course-${Date.now()}`,
     };
     setCourses((prev) => [newCourse, ...prev]);
   };
 
   const updateCourseMetadata = (courseCode: string, updates: CourseMetadataUpdate) => {
-    const cleanUpdates = stripEmpty(updates as Record<string, unknown>) as CourseMetadataUpdate;
+    const target = normalizeCode(courseCode);
+    const definedUpdates = Object.fromEntries(
+      Object.entries(updates).filter(([, value]) => value !== undefined)
+    ) as CourseMetadataUpdate;
+
     setCourses((prev) =>
       prev.map((c) =>
-        c.code.toUpperCase() === courseCode.toUpperCase() ? { ...c, ...cleanUpdates } : c
+        normalizeCode(c.code) === target ? { ...c, ...definedUpdates } : c
       )
     );
   };
@@ -407,6 +529,7 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
         addAnnouncement,
         importSyllabusData,
         importCalendarEvents,
+        mergeGradebookAssignments,
         addNewCourse,
         updateCourseMetadata,
       }}

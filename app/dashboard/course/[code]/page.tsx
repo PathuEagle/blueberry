@@ -8,19 +8,24 @@ import { useBlueberry } from "@/lib/store";
 import { Assignment, calculateCourseGrade } from "@/lib/types";
 import GradesTab from "@/components/course/GradesTab";
 import SyllabusTab from "@/components/course/SyllabusTab";
+import GradebookImportModal from "@/components/course/GradebookImportModal";
 import {
   ArrowLeft,
   Calendar,
+  Camera,
   CheckCircle2,
   Circle,
   Clock,
   Edit2,
+  Eye,
   FileText,
   GraduationCap,
+  Mail,
   MapPin,
   MessageSquare,
   Plus,
   Send,
+  ShieldAlert,
   Sparkles,
   Trash2,
   User,
@@ -29,9 +34,22 @@ import {
 
 type TabId = "stream" | "classwork" | "grades" | "syllabus";
 
+function formatShortDate(dueDate: string): string {
+  if (!dueDate || dueDate === "TBA") return "TBA";
+  const parsed = new Date(`${dueDate}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return dueDate;
+  return parsed.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function getDateSortTime(dueDate: string): number {
+  if (!dueDate || dueDate === "TBA") return Number.MAX_SAFE_INTEGER;
+  const time = new Date(`${dueDate}T00:00:00`).getTime();
+  return Number.isNaN(time) ? Number.MAX_SAFE_INTEGER : time;
+}
+
 export default function CourseWorkspacePage() {
   const params = useParams();
-  const code = decodeURIComponent(String(params.code || "")).toUpperCase();
+  const code = decodeURIComponent(String(params.code || "")).trim().toUpperCase();
   const {
     courses,
     addAssignment,
@@ -41,10 +59,12 @@ export default function CourseWorkspacePage() {
     updateCourseMetadata,
   } = useBlueberry();
 
-  const course = courses.find((c) => c.code.toUpperCase() === code);
+  const course = courses.find((c) => c.code.trim().toUpperCase() === code);
 
   const [activeTab, setActiveTab] = useState<TabId>("stream");
   const [announcementText, setAnnouncementText] = useState("");
+  const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
+  const [isGradebookModalOpen, setIsGradebookModalOpen] = useState(false);
 
   // Filtering & Sorting State for Classwork
   const [searchQuery, setSearchQuery] = useState("");
@@ -53,13 +73,19 @@ export default function CourseWorkspacePage() {
 
   // Edit Course Modal State
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-  const [editName, setEditName] = useState(course?.name || "");
-  const [editCode, setEditCode] = useState(course?.code || "");
-  const [editCredits, setEditCredits] = useState(course?.credits || 3);
-  const [editInstructor, setEditInstructor] = useState(course?.instructor || "");
-  const [editSchedule, setEditSchedule] = useState(course?.schedule || "");
-  const [editRoom, setEditRoom] = useState(course?.room || "");
-  const [editSection, setEditSection] = useState(course?.section || "");
+  const [editName, setEditName] = useState("");
+  const [editCode, setEditCode] = useState("");
+  const [editCredits, setEditCredits] = useState("3");
+  const [editSection, setEditSection] = useState("");
+  const [editInstructor, setEditInstructor] = useState("");
+  const [editInstructorEmail, setEditInstructorEmail] = useState("");
+  const [editOfficeLocation, setEditOfficeLocation] = useState("");
+  const [editOfficeHours, setEditOfficeHours] = useState("");
+  const [editSchedule, setEditSchedule] = useState("");
+  const [editRoom, setEditRoom] = useState("");
+  const [editLatePolicy, setEditLatePolicy] = useState("");
+  const [editDropPolicy, setEditDropPolicy] = useState("");
+  const [editAttendancePolicy, setEditAttendancePolicy] = useState("");
 
   // Add assignment form state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -92,7 +118,34 @@ export default function CourseWorkspacePage() {
   const grade = calculateCourseGrade(course);
   const pendingAssignments = course.assignments
     .filter((a) => a.status === "Pending")
-    .sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
+    .sort((a, b) => getDateSortTime(a.dueDate) - getDateSortTime(b.dueDate));
+
+  const counts = {
+    all: course.assignments.length,
+    upcoming: course.assignments.filter((a) => a.status === "Pending").length,
+    completed: course.assignments.filter(
+      (a) => a.status === "Submitted" || a.status === "Graded"
+    ).length,
+    graded: course.assignments.filter((a) => a.status === "Graded").length,
+    submitted: course.assignments.filter((a) => a.status === "Submitted").length,
+  };
+
+  const openEditModal = () => {
+    setEditName(course.name || "");
+    setEditCode(course.code || "");
+    setEditCredits(String(course.credits ?? 3));
+    setEditSection(course.section || "");
+    setEditInstructor(course.instructor || "");
+    setEditInstructorEmail(course.instructorEmail || "");
+    setEditOfficeLocation(course.officeLocation || "");
+    setEditOfficeHours(course.officeHours || "");
+    setEditSchedule(course.schedule || "");
+    setEditRoom(course.room || "");
+    setEditLatePolicy(course.policies?.latePolicy || "");
+    setEditDropPolicy(course.policies?.dropPolicy || "");
+    setEditAttendancePolicy(course.policies?.attendancePolicy || "");
+    setIsEditModalOpen(true);
+  };
 
   const handlePostAnnouncement = (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,9 +174,31 @@ export default function CourseWorkspacePage() {
 
   const handleSaveCourseMetadata = (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedCredits = Number(editCredits);
+    const hasPolicyEdits =
+      editLatePolicy.trim() ||
+      editDropPolicy.trim() ||
+      editAttendancePolicy.trim() ||
+      course.policies?.sourceQuote;
+
     updateCourseMetadata(course.code, {
-      name: editName,
-      credits: Number(editCredits) || 3,
+      name: editName.trim() || course.name,
+      credits: parsedCredits > 0 ? parsedCredits : course.credits,
+      section: editSection.trim() || "Sec 01",
+      instructor: editInstructor.trim() || "Faculty",
+      instructorEmail: editInstructorEmail.trim(),
+      officeLocation: editOfficeLocation.trim(),
+      officeHours: editOfficeHours.trim(),
+      schedule: editSchedule.trim() || "TBA",
+      room: editRoom.trim() || "TBA",
+      policies: hasPolicyEdits
+        ? {
+            ...course.policies,
+            latePolicy: editLatePolicy.trim() || undefined,
+            dropPolicy: editDropPolicy.trim() || undefined,
+            attendancePolicy: editAttendancePolicy.trim() || undefined,
+          }
+        : undefined,
     });
     setIsEditModalOpen(false);
   };
@@ -140,6 +215,32 @@ export default function CourseWorkspacePage() {
     }
   };
 
+  const matchesActiveFilters = (a: Assignment) => {
+    if (
+      searchQuery.trim() &&
+      !a.title.toLowerCase().includes(searchQuery.toLowerCase())
+    ) {
+      return false;
+    }
+    if (statusFilter === "UPCOMING" || statusFilter === "Pending") {
+      return a.status === "Pending";
+    }
+    if (statusFilter === "COMPLETED") {
+      return a.status === "Submitted" || a.status === "Graded";
+    }
+    if (statusFilter !== "ALL") {
+      return a.status === statusFilter;
+    }
+    return true;
+  };
+
+  const courseOverviewText = course.summary || course.syllabusSummary;
+  const hasPolicies = Boolean(
+    course.policies?.latePolicy ||
+      course.policies?.dropPolicy ||
+      course.policies?.attendancePolicy
+  );
+
   const tabs: { id: TabId; label: string; icon: React.ReactNode }[] = [
     { id: "stream", label: "Stream", icon: <MessageSquare className="h-4 w-4" /> },
     { id: "classwork", label: "Classwork", icon: <FileText className="h-4 w-4" /> },
@@ -150,6 +251,16 @@ export default function CourseWorkspacePage() {
     },
     { id: "syllabus", label: "Syllabus AI", icon: <Sparkles className="h-4 w-4" /> },
   ];
+
+  const filterPills = [
+    { id: "ALL", label: `All (${counts.all})` },
+    { id: "UPCOMING", label: `Upcoming / Yet to Submit (${counts.upcoming})` },
+    { id: "COMPLETED", label: `Completed (${counts.completed})` },
+    { id: "Graded", label: `Graded (${counts.graded})` },
+    { id: "Submitted", label: `Submitted • Ungraded (${counts.submitted})` },
+  ];
+
+  const anyVisibleClasswork = course.assignments.some(matchesActiveFilters);
 
   return (
     <main className="min-h-[calc(100vh-3.5rem)] bg-slate-50/60 pb-16">
@@ -168,7 +279,7 @@ export default function CourseWorkspacePage() {
               {courses.map((c) => (
                 <Link
                   key={c.id}
-                  href={`/dashboard/course/${c.code}`}
+                  href={`/dashboard/course/${encodeURIComponent(c.code)}`}
                   className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
                     c.code === course.code
                       ? "bg-[#00205B] text-white"
@@ -215,7 +326,7 @@ export default function CourseWorkspacePage() {
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(197,169,34,0.22),transparent_55%)]" />
           <div className="relative z-10 flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <span className="rounded bg-white/15 px-2 py-0.5 text-xs font-semibold tracking-wider backdrop-blur-xs">
                   {course.code}
                 </span>
@@ -224,20 +335,19 @@ export default function CourseWorkspacePage() {
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditName(course.name);
-                    setEditCode(course.code);
-                    setEditCredits(course.credits);
-                    setEditInstructor(course.instructor);
-                    setEditSchedule(course.schedule);
-                    setEditRoom(course.room);
-                    setEditSection(course.section);
-                    setIsEditModalOpen(true);
-                  }}
+                  onClick={openEditModal}
                   className="inline-flex items-center gap-1 rounded bg-white/15 px-2 py-0.5 text-xs font-semibold text-white hover:bg-white/25 transition cursor-pointer backdrop-blur-xs"
                 >
                   <Edit2 className="h-3 w-3" />
                   Edit Course
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsGradebookModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded bg-[#C5A922] px-2.5 py-0.5 text-xs font-bold text-[#00205B] hover:bg-[#d6ba31] transition cursor-pointer shadow-xs"
+                >
+                  <Camera className="h-3 w-3" />
+                  Scan Gradebook
                 </button>
               </div>
               <h1 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight">
@@ -287,6 +397,7 @@ export default function CourseWorkspacePage() {
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Left Sidebar */}
             <aside className="lg:col-span-4 space-y-5">
+              {/* Upcoming */}
               <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
                 <h2 className="text-sm font-semibold text-slate-900">Upcoming</h2>
                 {pendingAssignments.length > 0 ? (
@@ -296,12 +407,8 @@ export default function CourseWorkspacePage() {
                         <p className="font-medium text-slate-800">{a.title}</p>
                         <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
                           <Calendar className="h-3 w-3" />
-                          Due{" "}
-                          {new Date(a.dueDate + "T00:00:00").toLocaleDateString(
-                            "en-US",
-                            { month: "short", day: "numeric" }
-                          )}
-                          {a.dueTime && ` at ${a.dueTime}`}
+                          Due {formatShortDate(a.dueDate)}
+                          {a.dueTime && a.dueDate !== "TBA" && ` at ${a.dueTime}`}
                         </p>
                       </li>
                     ))}
@@ -320,14 +427,80 @@ export default function CourseWorkspacePage() {
                 </button>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Course Overview
-                </h2>
-                <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                  {course.syllabusSummary}
-                </p>
+              {/* Instructor & Office Hours Card */}
+              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Instructor &amp; Logistics
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={openEditModal}
+                    className="text-[11px] font-semibold text-[#00205B] hover:underline cursor-pointer"
+                  >
+                    Edit
+                  </button>
+                </div>
+                <div className="space-y-2 text-xs text-slate-600">
+                  <p className="flex items-center gap-2">
+                    <User className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    <span className="font-medium text-slate-800">{course.instructor}</span>
+                  </p>
+                  {course.instructorEmail && (
+                    <p className="flex items-center gap-2">
+                      <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      <a
+                        href={`mailto:${course.instructorEmail}`}
+                        className="text-[#00205B] hover:underline truncate"
+                      >
+                        {course.instructorEmail}
+                      </a>
+                    </p>
+                  )}
+                  {(course.officeLocation || course.officeHours) && (
+                    <p className="flex items-start gap-2">
+                      <MapPin className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
+                      <span>
+                        {[course.officeLocation, course.officeHours]
+                          .filter(Boolean)
+                          .join(" • ")}
+                      </span>
+                    </p>
+                  )}
+                </div>
+                {courseOverviewText && (
+                  <p className="pt-2 border-t border-slate-100 text-xs leading-relaxed text-slate-600">
+                    {courseOverviewText}
+                  </p>
+                )}
               </div>
+
+              {/* Syllabus Policies Card */}
+              {hasPolicies && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-5 shadow-xs space-y-2.5">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+                    <ShieldAlert className="h-4 w-4 text-amber-600" />
+                    Course Policies
+                  </h2>
+                  <div className="space-y-2 text-xs text-amber-950 leading-relaxed">
+                    {course.policies?.latePolicy && (
+                      <p>
+                        <strong>Late Work:</strong> {course.policies.latePolicy}
+                      </p>
+                    )}
+                    {course.policies?.dropPolicy && (
+                      <p>
+                        <strong>Dropped Grades:</strong> {course.policies.dropPolicy}
+                      </p>
+                    )}
+                    {course.policies?.attendancePolicy && (
+                      <p>
+                        <strong>Attendance:</strong> {course.policies.attendancePolicy}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
             </aside>
 
             {/* Right Main Feed */}
@@ -400,25 +573,58 @@ export default function CourseWorkspacePage() {
 
         {/* TAB 2: CLASSWORK */}
         {activeTab === "classwork" && (
-          <div className="space-y-6">
-            <div className="flex items-center justify-between">
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">
                   Classwork by Weighted Category
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {course.assignments.length} total assignments across{" "}
-                  {course.categories.length} categories
+                  {counts.all} total • {counts.graded} graded • {counts.submitted} submitted •{" "}
+                  {counts.upcoming} yet to submit
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowAddForm((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#00205B] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#001845] transition cursor-pointer"
-              >
-                <Plus className="h-4 w-4" />
-                Add Assignment
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsGradebookModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#00205B] hover:bg-slate-50 transition cursor-pointer"
+                >
+                  <Camera className="h-4 w-4 text-[#C5A922]" />
+                  Scan Gradebook
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddForm((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#00205B] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#001845] transition cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add Assignment
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Status / Completion Filter Pills */}
+            <div className="flex flex-wrap gap-2">
+              {filterPills.map((pill) => {
+                const isActive =
+                  statusFilter === pill.id ||
+                  (pill.id === "UPCOMING" && statusFilter === "Pending");
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setStatusFilter(pill.id)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                      isActive
+                        ? "bg-[#00205B] text-white shadow-xs"
+                        : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
             </div>
 
             {/* Assignments Toolbar */}
@@ -517,136 +723,185 @@ export default function CourseWorkspacePage() {
             )}
 
             {/* Category Sections */}
-            <div className="space-y-6">
-              {course.categories.map((category) => {
-                let items = course.assignments.filter(
-                  (a) => a.categoryId === category.id
-                );
+            {anyVisibleClasswork || (!searchQuery && statusFilter === "ALL") ? (
+              <div className="space-y-6">
+                {course.categories.map((category) => {
+                  const items = course.assignments
+                    .filter((a) => a.categoryId === category.id)
+                    .filter(matchesActiveFilters)
+                    .sort((a, b) => {
+                      if (sortBy === "dueDate") {
+                        return getDateSortTime(a.dueDate) - getDateSortTime(b.dueDate);
+                      } else if (sortBy === "points") {
+                        return b.pointsPossible - a.pointsPossible;
+                      } else if (sortBy === "title") {
+                        return a.title.localeCompare(b.title);
+                      }
+                      return 0;
+                    });
 
-                if (searchQuery.trim()) {
-                  items = items.filter((a) =>
-                    a.title.toLowerCase().includes(searchQuery.toLowerCase())
-                  );
-                }
-
-                if (statusFilter !== "ALL") {
-                  items = items.filter((a) => a.status === statusFilter);
-                }
-
-                items.sort((a, b) => {
-                  if (sortBy === "dueDate") {
-                    return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
-                  } else if (sortBy === "points") {
-                    return b.pointsPossible - a.pointsPossible;
-                  } else if (sortBy === "title") {
-                    return a.title.localeCompare(b.title);
+                  if (items.length === 0 && (searchQuery || statusFilter !== "ALL")) {
+                    return null;
                   }
-                  return 0;
-                });
 
-                if (items.length === 0 && (searchQuery || statusFilter !== "ALL")) {
-                  return null;
-                }
+                  return (
+                    <div
+                      key={category.id}
+                      className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs"
+                    >
+                      <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-5 py-3.5">
+                        <h3 className="text-sm font-semibold text-slate-900">
+                          {category.name}
+                        </h3>
+                        <span className="rounded-md bg-[#00205B]/10 px-2 py-0.5 text-xs font-semibold text-[#00205B]">
+                          Weight: {category.weight}%
+                        </span>
+                      </div>
 
-                return (
-                  <div
-                    key={category.id}
-                    className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs"
-                  >
-                    <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-5 py-3.5">
-                      <h3 className="text-sm font-semibold text-slate-900">
-                        {category.name}
-                      </h3>
-                      <span className="rounded-md bg-[#00205B]/10 px-2 py-0.5 text-xs font-semibold text-[#00205B]">
-                        Weight: {category.weight}%
-                      </span>
-                    </div>
-
-                    {items.length > 0 ? (
-                      <ul className="divide-y divide-slate-100">
-                        {items.map((item) => (
-                          <li
-                            key={item.id}
-                            className="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-50/60 transition"
-                          >
-                            <div className="flex items-start gap-3 min-w-0">
-                              <button
-                                type="button"
-                                onClick={() => toggleStatus(item)}
-                                title={
-                                  item.status === "Graded"
-                                    ? "Graded"
-                                    : "Toggle submitted status"
-                                }
-                                className="mt-0.5 text-slate-400 hover:text-[#00205B] transition cursor-pointer"
+                      {items.length > 0 ? (
+                        <ul className="divide-y divide-slate-100">
+                          {items.map((item) => {
+                            const isSourceOpen = expandedSourceId === item.id;
+                            return (
+                              <li
+                                key={item.id}
+                                className="px-5 py-3.5 hover:bg-slate-50/60 transition"
                               >
-                                {item.status === "Pending" ? (
-                                  <Circle className="h-4 w-4" />
-                                ) : (
-                                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                                )}
-                              </button>
-                              <div className="min-w-0">
-                                <p className="text-sm font-medium text-slate-900 truncate">
-                                  {item.title}
-                                </p>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                                  <span>
-                                    Due{" "}
-                                    {new Date(
-                                      item.dueDate + "T00:00:00"
-                                    ).toLocaleDateString("en-US", {
-                                      month: "short",
-                                      day: "numeric",
-                                    })}
-                                    {item.dueTime && ` • ${item.dueTime}`}
-                                  </span>
-                                  {item.source === "Syllabus AI" && (
-                                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
-                                      Syllabus AI
-                                    </span>
-                                  )}
+                                <div className="flex items-center justify-between gap-4">
+                                  <div className="flex items-start gap-3 min-w-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleStatus(item)}
+                                      title={
+                                        item.status === "Graded"
+                                          ? "Graded"
+                                          : "Toggle submitted status"
+                                      }
+                                      className="mt-0.5 text-slate-400 hover:text-[#00205B] transition cursor-pointer"
+                                    >
+                                      {item.status === "Pending" ? (
+                                        <Circle className="h-4 w-4" />
+                                      ) : (
+                                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                                      )}
+                                    </button>
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-medium text-slate-900 truncate">
+                                        {item.title}
+                                      </p>
+                                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                                        <span>
+                                          Due {formatShortDate(item.dueDate)}
+                                          {item.dueTime &&
+                                            item.dueDate !== "TBA" &&
+                                            ` • ${item.dueTime}`}
+                                        </span>
+                                        {item.source === "Syllabus AI" && (
+                                          <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                                            Syllabus AI
+                                          </span>
+                                        )}
+                                        {(item.source === "Blackboard" ||
+                                          item.source === "Google Classroom") && (
+                                          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                            {item.source}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2.5 shrink-0">
+                                    {item.sourceQuote && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedSourceId(
+                                            isSourceOpen ? null : item.id
+                                          )
+                                        }
+                                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                                          isSourceOpen
+                                            ? "bg-[#00205B] text-white"
+                                            : "bg-blue-50 text-[#00205B] hover:bg-blue-100"
+                                        }`}
+                                        title="View syllabus source quote"
+                                      >
+                                        <Eye className="h-3 w-3" />
+                                        Source
+                                      </button>
+                                    )}
+                                    {item.pointsEarned !== null ? (
+                                      <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                                        {item.pointsEarned} / {item.pointsPossible}
+                                      </span>
+                                    ) : (
+                                      <span
+                                        className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                                          item.status === "Submitted"
+                                            ? "bg-blue-50 text-blue-700"
+                                            : "bg-slate-100 text-slate-600"
+                                        }`}
+                                      >
+                                        {item.status === "Pending"
+                                          ? "Yet to Submit"
+                                          : item.status}{" "}
+                                        • {item.pointsPossible} pts
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => deleteAssignment(course.code, item.id)}
+                                      className="text-slate-300 hover:text-red-500 transition cursor-pointer"
+                                      title="Delete assignment"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </button>
+                                  </div>
                                 </div>
-                              </div>
-                            </div>
 
-                            <div className="flex items-center gap-3 shrink-0">
-                              {item.pointsEarned !== null ? (
-                                <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-                                  {item.pointsEarned} / {item.pointsPossible}
-                                </span>
-                              ) : (
-                                <span
-                                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                                    item.status === "Submitted"
-                                      ? "bg-blue-50 text-blue-700"
-                                      : "bg-slate-100 text-slate-600"
-                                  }`}
-                                >
-                                  {item.status} • {item.pointsPossible} pts
-                                </span>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => deleteAssignment(course.code, item.id)}
-                                className="text-slate-300 hover:text-red-500 transition cursor-pointer"
-                                title="Delete assignment"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="px-5 py-4 text-xs text-slate-400">
-                        No assignments match your filter.
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                                {/* Inline View Source Drawer */}
+                                {isSourceOpen && item.sourceQuote && (
+                                  <div className="mt-2.5 ml-7 rounded-lg bg-slate-900 text-slate-100 px-3.5 py-2.5 text-xs flex items-start justify-between gap-3">
+                                    <p className="font-mono leading-relaxed">
+                                      &ldquo;{item.sourceQuote}&rdquo;
+                                    </p>
+                                    <span className="shrink-0 rounded bg-slate-700 px-2 py-0.5 text-[10px] text-slate-300">
+                                      {course.syllabusFileName || "Syllabus"} • p.
+                                      {item.sourcePage || 1}
+                                    </span>
+                                  </div>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <p className="px-5 py-4 text-xs text-slate-400">
+                          No assignments in this category yet.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center space-y-2">
+                <p className="text-sm font-medium text-slate-700">
+                  No assignments match this filter
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("ALL");
+                    setSearchQuery("");
+                  }}
+                  className="text-xs font-semibold text-[#00205B] hover:underline cursor-pointer"
+                >
+                  Clear filters
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -664,13 +919,20 @@ export default function CourseWorkspacePage() {
 
       {/* Edit Course Modal */}
       {isEditModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+          onClick={() => setIsEditModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
               <h3 className="text-base font-semibold text-slate-900">
                 Edit Course ({course.code})
               </h3>
               <button
+                type="button"
                 onClick={() => setIsEditModalOpen(false)}
                 className="text-slate-400 hover:text-slate-600 cursor-pointer"
               >
@@ -678,7 +940,10 @@ export default function CourseWorkspacePage() {
               </button>
             </div>
 
-            <form onSubmit={handleSaveCourseMetadata} className="space-y-4">
+            <form
+              onSubmit={handleSaveCourseMetadata}
+              className="flex-1 overflow-y-auto px-6 py-4 space-y-4"
+            >
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Course Title
@@ -692,7 +957,7 @@ export default function CourseWorkspacePage() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Course Code
@@ -706,30 +971,58 @@ export default function CourseWorkspacePage() {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Credits (for QPR)
+                    Section
+                  </label>
+                  <input
+                    type="text"
+                    value={editSection}
+                    onChange={(e) => setEditSection(e.target.value)}
+                    placeholder="Sec 01"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Credits (QPR)
                   </label>
                   <input
                     type="number"
                     min={1}
                     max={6}
+                    step="0.5"
                     value={editCredits}
-                    onChange={(e) => setEditCredits(Number(e.target.value))}
+                    onChange={(e) => setEditCredits(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold focus:border-[#00205B] focus:outline-none"
                     required
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Instructor
-                </label>
-                <input
-                  type="text"
-                  value={editInstructor}
-                  onChange={(e) => setEditInstructor(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Instructor
+                  </label>
+                  <input
+                    type="text"
+                    value={editInstructor}
+                    onChange={(e) => setEditInstructor(e.target.value)}
+                    placeholder="e.g., LCDR Stephen Webber"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Instructor Email
+                  </label>
+                  <input
+                    type="email"
+                    value={editInstructorEmail}
+                    onChange={(e) => setEditInstructorEmail(e.target.value)}
+                    placeholder="name@usna.edu"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -741,6 +1034,7 @@ export default function CourseWorkspacePage() {
                     type="text"
                     value={editSchedule}
                     onChange={(e) => setEditSchedule(e.target.value)}
+                    placeholder="MWF 0955-1045"
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
                   />
                 </div>
@@ -752,12 +1046,84 @@ export default function CourseWorkspacePage() {
                     type="text"
                     value={editRoom}
                     onChange={(e) => setEditRoom(e.target.value)}
+                    placeholder="Sampson 201"
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="flex justify-end gap-3 pt-2">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Office Location
+                  </label>
+                  <input
+                    type="text"
+                    value={editOfficeLocation}
+                    onChange={(e) => setEditOfficeLocation(e.target.value)}
+                    placeholder="Sampson 310"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Office Hours (EI)
+                  </label>
+                  <input
+                    type="text"
+                    value={editOfficeHours}
+                    onChange={(e) => setEditOfficeHours(e.target.value)}
+                    placeholder="TR 1330-1500 or by appt"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#00205B] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 space-y-3">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Course Policies (Optional)
+                </p>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Late Work Policy
+                  </label>
+                  <input
+                    type="text"
+                    value={editLatePolicy}
+                    onChange={(e) => setEditLatePolicy(e.target.value)}
+                    placeholder="e.g., -10% per day late"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-[#00205B] focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Drop Policy
+                    </label>
+                    <input
+                      type="text"
+                      value={editDropPolicy}
+                      onChange={(e) => setEditDropPolicy(e.target.value)}
+                      placeholder="Lowest quiz dropped"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-[#00205B] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Attendance Policy
+                    </label>
+                    <input
+                      type="text"
+                      value={editAttendancePolicy}
+                      onChange={(e) => setEditAttendancePolicy(e.target.value)}
+                      placeholder="Mandatory per USNA"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-[#00205B] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setIsEditModalOpen(false)}
@@ -777,6 +1143,13 @@ export default function CourseWorkspacePage() {
           </div>
         </div>
       )}
+
+      {/* Persistent Gradebook Screenshot / Text Scanner Modal */}
+      <GradebookImportModal
+        isOpen={isGradebookModalOpen}
+        onClose={() => setIsGradebookModalOpen(false)}
+        course={course}
+      />
     </main>
   );
 }

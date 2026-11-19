@@ -481,13 +481,13 @@ Return ONLY valid JSON matching this exact schema:
       .trim();
 
     const modelsToTry = Array.from(
-      new Set([
-        ...(envModel ? [envModel] : []),
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-flash-latest",
-      ])
-    );
+  new Set([
+    ...(envModel ? [envModel] : []),
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+  ])
+);
 
     const callModel = async (
       model: string
@@ -504,7 +504,7 @@ Return ONLY valid JSON matching this exact schema:
           body: JSON.stringify({
             contents: [{ role: "user", parts }],
             generationConfig: {
-              temperature: 0.1,
+        
               responseMimeType: "application/json",
             },
           }),

@@ -15,7 +15,7 @@ export default function SemesterQprSimulator() {
   const [priorCredits, setPriorCredits] = useState("");
 
   const rows = useMemo(() => {
-    return courses.map((course) => {
+    return courses.filter((c) => c.status !== "completed").map((course) => {
       const live = calculateCourseGrade(course);
       const scale =
         course.gradeScale && course.gradeScale.length > 0

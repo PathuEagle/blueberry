@@ -25,6 +25,14 @@ export function normalizeAssignmentTitle(title: string): string {
     .trim();
 }
 
+export function normalizeSharedCourseCode(code: string): string {
+  try {
+    return decodeURIComponent(code).replace(/\s+/g, "").toUpperCase();
+  } catch {
+    return code.replace(/\s+/g, "").toUpperCase();
+  }
+}
+
 export interface CourseMetadataUpdate {
   name?: string;
   credits?: number;
@@ -40,6 +48,10 @@ export interface CourseMetadataUpdate {
   policies?: CoursePolicy;
   syllabusFileName?: string;
   summary?: string;
+  status?: "active" | "completed";
+  term?: string;
+  finalLetter?: string;
+  finalPercent?: number | null;
 }
 
 export interface CalendarEventImport {
@@ -91,7 +103,8 @@ interface BlueberryContextType {
   ) => void;
   addAssignment: (courseCode: string, assignment: Omit<Assignment, "id">) => void;
   deleteAssignment: (courseCode: string, assignmentId: string) => void;
-  addAnnouncement: (courseCode: string, content: string) => void;
+  addAnnouncement: (courseIdOrCode: string, content: string) => void;
+  deleteAnnouncement: (courseIdOrCode: string, announcementId: string) => void;
   importSyllabusData: (
     courseCode: string,
     categories: GradeCategory[],
@@ -111,6 +124,13 @@ interface BlueberryContextType {
   ) => { added: number; skipped: number; updated: number };
   addNewCourse: (course: Omit<Course, "id">) => void;
   updateCourseMetadata: (courseCode: string, updates: CourseMetadataUpdate) => void;
+  updateCourseCategories: (courseCode: string, categories: GradeCategory[]) => void;
+  setCourseStatus: (
+    courseCode: string,
+    status: "active" | "completed",
+    details?: { term?: string; finalLetter?: string; finalPercent?: number | null }
+  ) => void;
+  deleteCourse: (courseIdOrCode: string) => void;
 }
 
 const INITIAL_COURSES: Course[] = [];
@@ -197,6 +217,8 @@ function mergeCalendarEventsIntoCourses(
         room: "TBA",
         credits: 3,
         accentColor: "#00205B",
+        status: "active",
+        term: "Fall 2026",
         gradeScale: DEFAULT_GRADE_SCALE,
         categories: [
           { id: `cat-ics-${stamp}-${idx}`, name: "Coursework", weight: 100 },
@@ -619,11 +641,11 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
-  const addAnnouncement = (courseCode: string, content: string) => {
-    const target = normalizeCode(courseCode);
+  // Strictly scoped by exact course ID (falling back to code) so notes never bleed across classes
+  const addAnnouncement = (courseIdOrCode: string, content: string) => {
     const newAnn = {
-      id: `ann-${Date.now()}`,
-      author: username,
+      id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      author: username || user?.name || "You",
       date: new Date().toLocaleDateString("en-US", {
         month: "short",
         day: "numeric",
@@ -631,14 +653,35 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
       }),
       content,
     };
-    setCourses((prev) =>
-      prev.map((c) => {
-        if (normalizeCode(c.code) === target) {
-          return { ...c, announcements: [newAnn, ...c.announcements] };
-        }
-        return c;
-      })
-    );
+
+    setCourses((prev) => {
+      const exactIdMatch = prev.some((c) => c.id === courseIdOrCode);
+      const targetCode = normalizeCode(courseIdOrCode);
+      return prev.map((c) => {
+        const isMatch = exactIdMatch
+          ? c.id === courseIdOrCode
+          : normalizeCode(c.code) === targetCode;
+        return isMatch ? { ...c, announcements: [newAnn, ...c.announcements] } : c;
+      });
+    });
+  };
+
+  const deleteAnnouncement = (courseIdOrCode: string, announcementId: string) => {
+    setCourses((prev) => {
+      const exactIdMatch = prev.some((c) => c.id === courseIdOrCode);
+      const targetCode = normalizeCode(courseIdOrCode);
+      return prev.map((c) => {
+        const isMatch = exactIdMatch
+          ? c.id === courseIdOrCode
+          : normalizeCode(c.code) === targetCode;
+        return isMatch
+          ? {
+              ...c,
+              announcements: c.announcements.filter((a) => a.id !== announcementId),
+            }
+          : c;
+      });
+    });
   };
 
   const importSyllabusData = (
@@ -702,6 +745,8 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
           room: cleanMeta.room || "TBA",
           credits: credits || cleanMeta.credits || 3,
           accentColor: cleanMeta.accentColor || "#00205B",
+          status: "active",
+          term: cleanMeta.term || "Fall 2026",
           gradeScale:
             gradeScale && gradeScale.length > 0
               ? gradeScale
@@ -814,7 +859,8 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     const newCourse: Course = {
       ...courseData,
       code: normalizeCode(courseData.code),
-      id: `course-${Date.now()}`,
+      status: courseData.status || "active",
+      id: `course-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     };
     setCourses((prev) => [newCourse, ...prev]);
   };
@@ -835,6 +881,83 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
+  // Post-import category & weight editing — reassigns orphaned assignments safely
+  const updateCourseCategories = (
+    courseCode: string,
+    categories: GradeCategory[]
+  ) => {
+    const target = normalizeCode(courseCode);
+    const sanitized: GradeCategory[] =
+      categories.length > 0
+        ? categories.map((cat, idx) => ({
+            id: cat.id || `cat-${Date.now()}-${idx}`,
+            name: cat.name.trim() || `Category ${idx + 1}`,
+            weight: Math.max(0, Math.round((Number(cat.weight) || 0) * 10) / 10),
+          }))
+        : [{ id: `cat-${Date.now()}-default`, name: "Coursework", weight: 100 }];
+
+    const validIds = new Set(sanitized.map((c) => c.id));
+    const fallbackId = sanitized[0].id;
+
+    setCourses((prev) =>
+      prev.map((c) => {
+        if (normalizeCode(c.code) !== target) return c;
+        return {
+          ...c,
+          categories: sanitized,
+          assignments: c.assignments.map((a) =>
+            validIds.has(a.categoryId) ? a : { ...a, categoryId: fallbackId }
+          ),
+        };
+      })
+    );
+  };
+
+  const setCourseStatus = (
+    courseCode: string,
+    status: "active" | "completed",
+    details?: { term?: string; finalLetter?: string; finalPercent?: number | null }
+  ) => {
+    const target = normalizeCode(courseCode);
+    setCourses((prev) =>
+      prev.map((c) => {
+        if (normalizeCode(c.code) !== target) return c;
+        if (status === "completed") {
+          return {
+            ...c,
+            status: "completed",
+            term: details?.term?.trim() || c.term || "Fall 2026",
+            finalLetter:
+              details?.finalLetter !== undefined
+                ? details.finalLetter
+                : c.finalLetter,
+            finalPercent:
+              details?.finalPercent !== undefined
+                ? details.finalPercent
+                : c.finalPercent,
+          };
+        }
+        return {
+          ...c,
+          status: "active",
+          finalLetter: undefined,
+          finalPercent: undefined,
+        };
+      })
+    );
+  };
+
+  const deleteCourse = (courseIdOrCode: string) => {
+    setCourses((prev) => {
+      const exactIdMatch = prev.some((c) => c.id === courseIdOrCode);
+      if (exactIdMatch) {
+        return prev.filter((c) => c.id !== courseIdOrCode);
+      }
+      const target = normalizeCode(courseIdOrCode);
+      return prev.filter((c) => normalizeCode(c.code) !== target);
+    });
+  };
+
   return (
     <BlueberryContext.Provider
       value={{
@@ -852,11 +975,15 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
         addAssignment,
         deleteAssignment,
         addAnnouncement,
+        deleteAnnouncement,
         importSyllabusData,
         importCalendarEvents,
         mergeGradebookAssignments,
         addNewCourse,
         updateCourseMetadata,
+        updateCourseCategories,
+        setCourseStatus,
+        deleteCourse,
       }}
     >
       {children}

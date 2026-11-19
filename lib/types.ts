@@ -5,17 +5,10 @@ export interface GradeScaleEntry {
 }
 
 export interface UserProfile {
-  email: string;
-  name: string;
-  alpha: string; // e.g., "300438"
-  company?: string;
-  token?: string;
-}
-export interface UserProfile {
   id?: string;
   email: string;
   name: string;
-  alpha: string;
+  alpha: string; // e.g., "300438"
   company?: string;
   major?: string;
   classYear?: string;
@@ -88,6 +81,10 @@ export interface Course {
   room: string;
   credits: number;
   accentColor: string; // hex color for card header
+  status?: "active" | "completed";
+  term?: string;
+  finalLetter?: string;
+  finalPercent?: number | null;
   syllabusSummary?: string;
   summary?: string;
   syllabusFileName?: string;
@@ -128,7 +125,8 @@ export function calculateCourseGrade(course: Course): CourseGradeResult {
       possible += a.pointsPossible;
     });
 
-    const percentage = possible > 0 ? Number(((earned / possible) * 100).toFixed(1)) : null;
+    const percentage =
+      possible > 0 ? Number(((earned / possible) * 100).toFixed(1)) : null;
 
     if (percentage !== null) {
       totalWeightedScore += percentage * (cat.weight / 100);
@@ -147,10 +145,12 @@ export function calculateCourseGrade(course: Course): CourseGradeResult {
     ((totalWeightedScore / totalActiveWeight) * 100).toFixed(1)
   );
 
-  const scale =
-    course.gradeScale && course.gradeScale.length > 0
+  const scale = [
+    ...(course.gradeScale && course.gradeScale.length > 0
       ? course.gradeScale
-      : DEFAULT_GRADE_SCALE;
+      : DEFAULT_GRADE_SCALE),
+  ].sort((a, b) => b.minPercent - a.minPercent);
+
   let matchedLetter = "F";
   let matchedQpr = 0.0;
 

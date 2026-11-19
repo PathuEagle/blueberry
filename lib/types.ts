@@ -11,6 +11,17 @@ export interface UserProfile {
   company?: string;
   token?: string;
 }
+export interface UserProfile {
+  id?: string;
+  email: string;
+  name: string;
+  alpha: string;
+  company?: string;
+  major?: string;
+  classYear?: string;
+  avatarUrl?: string;
+  token?: string;
+}
 
 export interface CoursePolicy {
   latePolicy?: string;

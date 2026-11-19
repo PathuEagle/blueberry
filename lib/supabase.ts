@@ -1,21 +1,40 @@
 import { createClient } from "@supabase/supabase-js";
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://placeholder.supabase.co";
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "placeholder-key";
+const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
+const supabasePublishableKey = (
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || ""
+).trim();
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+export const isSupabaseConfigured = Boolean(
+  supabaseUrl && supabasePublishableKey
+);
 
-// Cloud sync helper for Brigade academic data
-export async function saveStudentDataToCloud(alpha: string, coursesData: any) {
-  try {
-    const { error } = await supabase
-      .from("brigade_student_workspaces")
-      .upsert({ alpha_id: alpha, courses: coursesData, updated_at: new Date().toISOString() }, { onConflict: "alpha_id" });
-
-    if (error) throw error;
-    return { success: true };
-  } catch (err) {
-    console.warn("Cloud sync offline or unconfigured, maintaining local persistence.", err);
-    return { success: false, error: err instanceof Error ? err.message : "Sync failed" };
+export const supabase = createClient(
+  supabaseUrl || "https://placeholder.supabase.co",
+  supabasePublishableKey || "placeholder-publishable-key",
+  {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
   }
+);
+
+/**
+ * Validates strict mXXXXXX@usna.edu format and extracts everything after 'm'
+ * and before '@usna.edu'.
+ */
+export function extractAlphaFromUsnaEmail(email: string): string | null {
+  const clean = email.trim().toLowerCase();
+  const match = clean.match(/^m(\d{6})@usna\.edu$/);
+  return match ? match[1] : null;
+}
+
+export function getInitials(name?: string, fallback = "US"): string {
+  const trimmed = (name || "").trim();
+  if (!trimmed) return fallback;
+  const parts = trimmed.split(/\s+/).filter(Boolean);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }

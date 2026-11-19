@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
+import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
 import {
   Course,
   Assignment,
@@ -10,6 +11,11 @@ import {
   UserProfile,
   CoursePolicy,
 } from "./types";
+import {
+  supabase,
+  isSupabaseConfigured,
+  extractAlphaFromUsnaEmail,
+} from "./supabase";
 
 export function normalizeAssignmentTitle(title: string): string {
   return title
@@ -45,14 +51,44 @@ export interface CalendarEventImport {
   source: "Blackboard" | "Google Classroom";
 }
 
+export interface ProfileUpdatePayload {
+  name?: string;
+  company?: string;
+  major?: string;
+  classYear?: string;
+  avatarUrl?: string;
+}
+
 interface BlueberryContextType {
   user: UserProfile | null;
-  login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  logout: () => void;
+  authLoading: boolean;
+  login: (
+    email: string,
+    password: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  signUp: (params: {
+    email: string;
+    password: string;
+    name: string;
+    company?: string;
+    major?: string;
+    classYear?: string;
+  }) => Promise<{ success: boolean; message?: string; error?: string }>;
+  logout: () => Promise<void>;
+  updateUserProfile: (
+    updates: ProfileUpdatePayload
+  ) => Promise<{ success: boolean; error?: string }>;
+  uploadAvatar: (
+    file: File
+  ) => Promise<{ success: boolean; url?: string; error?: string }>;
   username: string;
   setUsername: (name: string) => void;
   courses: Course[];
-  updateAssignment: (courseCode: string, assignmentId: string, updates: Partial<Assignment>) => void;
+  updateAssignment: (
+    courseCode: string,
+    assignmentId: string,
+    updates: Partial<Assignment>
+  ) => void;
   addAssignment: (courseCode: string, assignment: Omit<Assignment, "id">) => void;
   deleteAssignment: (courseCode: string, assignmentId: string) => void;
   addAnnouncement: (courseCode: string, content: string) => void;
@@ -65,7 +101,9 @@ interface BlueberryContextType {
     credits?: number,
     metadata?: CourseMetadataUpdate
   ) => void;
-  importCalendarEvents: (items: CalendarEventImport[]) => { added: number; updated: number };
+  importCalendarEvents: (
+    items: CalendarEventImport[]
+  ) => { added: number; updated: number };
   mergeGradebookAssignments: (
     courseCode: string,
     items: Omit<Assignment, "id">[],
@@ -76,23 +114,6 @@ interface BlueberryContextType {
 }
 
 const INITIAL_COURSES: Course[] = [];
-
-const AUTHORIZED_USERS: Record<
-  string,
-  { password: string; name: string; alpha: string; company?: string }
-> = {
-  "m300438@usna.edu": {
-    password: "password123",
-    name: "Pavan Bengeri",
-    alpha: "300438",
-    company: "21st Company",
-  },
-  "faculty@usna.edu": {
-    password: "password123",
-    name: "Faculty Member",
-    alpha: "fac-001",
-  },
-};
 
 const BlueberryContext = createContext<BlueberryContextType | undefined>(undefined);
 
@@ -113,6 +134,41 @@ function stripEmpty<T extends Record<string, unknown>>(obj?: T): Partial<T> {
     }
   }
   return cleaned as Partial<T>;
+}
+
+function deriveAlpha(email: string, fallback?: string): string {
+  const strict = extractAlphaFromUsnaEmail(email);
+  if (strict) return strict;
+  const match = email.trim().toLowerCase().match(/^m([^@]+)@usna\.edu$/);
+  if (match) return match[1];
+  return fallback || "";
+}
+
+async function hydrateProfile(authUser: SupabaseAuthUser): Promise<UserProfile> {
+  const email = (authUser.email || "").trim().toLowerCase();
+  const meta = (authUser.user_metadata || {}) as Record<string, string | undefined>;
+  const alphaFromEmail = deriveAlpha(email, meta.alpha);
+
+  const { data: row } = await supabase
+    .from("profiles")
+    .select("full_name, alpha, company, major, class_year, avatar_url")
+    .eq("id", authUser.id)
+    .maybeSingle();
+
+  const alpha = alphaFromEmail || row?.alpha || "";
+  const name =
+    row?.full_name || meta.full_name || (alpha ? `MIDN ${alpha}` : email);
+
+  return {
+    id: authUser.id,
+    email,
+    alpha,
+    name,
+    company: row?.company || meta.company || "",
+    major: row?.major || meta.major || "",
+    classYear: row?.class_year || meta.class_year || "",
+    avatarUrl: row?.avatar_url || meta.avatar_url || "",
+  };
 }
 
 function mergeCalendarEventsIntoCourses(
@@ -142,7 +198,9 @@ function mergeCalendarEventsIntoCourses(
         credits: 3,
         accentColor: "#00205B",
         gradeScale: DEFAULT_GRADE_SCALE,
-        categories: [{ id: `cat-ics-${stamp}-${idx}`, name: "Coursework", weight: 100 }],
+        categories: [
+          { id: `cat-ics-${stamp}-${idx}`, name: "Coursework", weight: 100 },
+        ],
         assignments: [],
         announcements: [],
         syncSource: item.source,
@@ -188,20 +246,62 @@ function mergeCalendarEventsIntoCourses(
 
 export function BlueberryProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [username, setUsername] = useState("");
   const [courses, setCourses] = useState<Course[]>(INITIAL_COURSES);
   const [coursesLoadedFor, setCoursesLoadedFor] = useState<string | null>(null);
 
-  // Restore saved session on client mount (avoids SSR hydration mismatch)
+  // Sync with Supabase Auth session on mount and across auth changes
   useEffect(() => {
-    const savedUser = localStorage.getItem("blueberry_user");
-    if (savedUser) {
-      try {
-        setUser(JSON.parse(savedUser));
-      } catch {
-        localStorage.removeItem("blueberry_user");
+    let mounted = true;
+
+    const loadInitialSession = async () => {
+      if (!isSupabaseConfigured) {
+        if (mounted) setAuthLoading(false);
+        return;
       }
-    }
+
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
+        if (session?.user && mounted) {
+          const profile = await hydrateProfile(session.user);
+          if (mounted) setUser(profile);
+        } else if (mounted) {
+          setUser(null);
+        }
+      } catch (err) {
+        console.error("[BlueberryProvider] initial session error:", err);
+      } finally {
+        if (mounted) setAuthLoading(false);
+      }
+    };
+
+    loadInitialSession();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return;
+      if (session?.user) {
+        hydrateProfile(session.user)
+          .then((profile) => {
+            if (mounted) setUser(profile);
+          })
+          .catch((err) =>
+            console.error("[BlueberryProvider] profile hydrate error:", err)
+          );
+      } else {
+        setUser(null);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   // Load user-specific courses when session changes
@@ -230,44 +330,238 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
   // Save courses per user Alpha only after their courses have loaded
   useEffect(() => {
     if (user && coursesLoadedFor === user.alpha) {
-      localStorage.setItem(`blueberry_courses_v2_${user.alpha}`, JSON.stringify(courses));
+      localStorage.setItem(
+        `blueberry_courses_v2_${user.alpha}`,
+        JSON.stringify(courses)
+      );
     }
   }, [courses, user, coursesLoadedFor]);
+
+  const signUp = async (params: {
+    email: string;
+    password: string;
+    name: string;
+    company?: string;
+    major?: string;
+    classYear?: string;
+  }): Promise<{ success: boolean; message?: string; error?: string }> => {
+    if (!isSupabaseConfigured) {
+      return {
+        success: false,
+        error:
+          "Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY in .env.local.",
+      };
+    }
+
+    const cleanEmail = params.email.trim().toLowerCase();
+    const alpha = extractAlphaFromUsnaEmail(cleanEmail);
+    if (!alpha) {
+      return {
+        success: false,
+        error:
+          "Email must be in the format mXXXXXX@usna.edu (e.g. m300438@usna.edu).",
+      };
+    }
+
+    if (params.password.length < 6) {
+      return {
+        success: false,
+        error: "Password must be at least 6 characters long.",
+      };
+    }
+
+    const redirectTo =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/auth/callback`
+        : undefined;
+
+    const { data, error } = await supabase.auth.signUp({
+      email: cleanEmail,
+      password: params.password,
+      options: {
+        emailRedirectTo: redirectTo,
+        data: {
+          full_name: params.name.trim() || `MIDN ${alpha}`,
+          alpha,
+          company: (params.company || "").trim(),
+          major: (params.major || "").trim(),
+          class_year: (params.classYear || "").trim(),
+        },
+      },
+    });
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    if (
+      data.user &&
+      Array.isArray(data.user.identities) &&
+      data.user.identities.length === 0
+    ) {
+      return {
+        success: false,
+        error:
+          "An account with this USNA email already exists. Sign in instead.",
+      };
+    }
+
+    return {
+      success: true,
+      message: `Confirmation email sent to ${cleanEmail}. Check your USNA inbox and click the link to activate your account.`,
+    };
+  };
 
   const login = async (
     email: string,
     password: string
   ): Promise<{ success: boolean; error?: string }> => {
-    const cleanEmail = email.trim().toLowerCase();
-
-    if (!cleanEmail.endsWith("@usna.edu") && !cleanEmail.endsWith("@midn.usna.edu")) {
+    if (!isSupabaseConfigured) {
       return {
         success: false,
-        error: "Please enter a valid USNA email address (e.g. mXXXXXX@usna.edu).",
+        error:
+          "Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY in .env.local.",
       };
     }
 
-    const account = AUTHORIZED_USERS[cleanEmail];
-    if (!account || account.password !== password) {
-      return { success: false, error: "Invalid email or password." };
+    const cleanEmail = email.trim().toLowerCase();
+    const alpha = extractAlphaFromUsnaEmail(cleanEmail);
+    if (!alpha) {
+      return {
+        success: false,
+        error:
+          "Please enter your USNA email in the format mXXXXXX@usna.edu.",
+      };
     }
 
-    const profile: UserProfile = {
+    const { data, error } = await supabase.auth.signInWithPassword({
       email: cleanEmail,
-      name: account.name,
-      alpha: account.alpha,
-      company: account.company,
-      token: `usna-auth-${Date.now()}`,
-    };
+      password,
+    });
 
-    localStorage.setItem("blueberry_user", JSON.stringify(profile));
-    setUser(profile);
+    if (error) {
+      if (/email not confirmed/i.test(error.message)) {
+        return {
+          success: false,
+          error:
+            "Account not confirmed yet. Click the confirmation link sent to your @usna.edu email first.",
+        };
+      }
+      return { success: false, error: error.message };
+    }
+
+    if (data.user) {
+      const profile = await hydrateProfile(data.user);
+      setUser(profile);
+    }
+
     return { success: true };
   };
 
-  const logout = () => {
+  const logout = async () => {
+    if (isSupabaseConfigured) {
+      await supabase.auth.signOut();
+    }
     localStorage.removeItem("blueberry_user");
     setUser(null);
+  };
+
+  const updateUserProfile = async (
+    updates: ProfileUpdatePayload
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!user?.id) {
+      return {
+        success: false,
+        error: "You must be signed in to update your profile.",
+      };
+    }
+
+    const dbPayload = {
+      id: user.id,
+      email: user.email,
+      alpha: deriveAlpha(user.email, user.alpha),
+      full_name: updates.name !== undefined ? updates.name.trim() : user.name,
+      company:
+        updates.company !== undefined
+          ? updates.company.trim()
+          : user.company || "",
+      major:
+        updates.major !== undefined ? updates.major.trim() : user.major || "",
+      class_year:
+        updates.classYear !== undefined
+          ? updates.classYear.trim()
+          : user.classYear || "",
+      avatar_url:
+        updates.avatarUrl !== undefined
+          ? updates.avatarUrl
+          : user.avatarUrl || "",
+      updated_at: new Date().toISOString(),
+    };
+
+    const { error } = await supabase.from("profiles").upsert(dbPayload);
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    setUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            alpha: dbPayload.alpha,
+            name: dbPayload.full_name,
+            company: dbPayload.company,
+            major: dbPayload.major,
+            classYear: dbPayload.class_year,
+            avatarUrl: dbPayload.avatar_url,
+          }
+        : prev
+    );
+    setUsername(dbPayload.full_name);
+
+    return { success: true };
+  };
+
+  const uploadAvatar = async (
+    file: File
+  ): Promise<{ success: boolean; url?: string; error?: string }> => {
+    if (!user?.id) {
+      return {
+        success: false,
+        error: "Sign in first to upload a profile picture.",
+      };
+    }
+    if (!file.type.startsWith("image/")) {
+      return {
+        success: false,
+        error: "Please select an image file (PNG, JPG, or WebP).",
+      };
+    }
+    if (file.size > 3 * 1024 * 1024) {
+      return { success: false, error: "Profile picture must be under 3 MB." };
+    }
+
+    const ext = (file.name.split(".").pop() || "png")
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "");
+    const filePath = `${user.id}/avatar.${ext || "png"}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from("avatars")
+      .upload(filePath, file, { upsert: true, contentType: file.type });
+
+    if (uploadError) {
+      return { success: false, error: uploadError.message };
+    }
+
+    const { data } = supabase.storage.from("avatars").getPublicUrl(filePath);
+    const cacheBustedUrl = `${data.publicUrl}?t=${Date.now()}`;
+
+    const saveResult = await updateUserProfile({ avatarUrl: cacheBustedUrl });
+    if (!saveResult.success) {
+      return { success: false, error: saveResult.error };
+    }
+
+    return { success: true, url: cacheBustedUrl };
   };
 
   const updateAssignment = (
@@ -291,7 +585,10 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
-  const addAssignment = (courseCode: string, assignmentData: Omit<Assignment, "id">) => {
+  const addAssignment = (
+    courseCode: string,
+    assignmentData: Omit<Assignment, "id">
+  ) => {
     const target = normalizeCode(courseCode);
     const newId = `asg-custom-${Date.now()}`;
     setCourses((prev) =>
@@ -364,16 +661,24 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     ) as CourseMetadataUpdate;
 
     setCourses((prev) => {
-      const existingIdx = prev.findIndex((c) => normalizeCode(c.code) === targetCode);
+      const existingIdx = prev.findIndex(
+        (c) => normalizeCode(c.code) === targetCode
+      );
       if (existingIdx >= 0) {
         const target = prev[existingIdx];
         const updatedCourse: Course = {
           ...target,
           ...cleanMeta,
           name: newCourseName || cleanMeta.name || target.name,
-          credits: credits !== undefined ? credits : cleanMeta.credits ?? target.credits,
+          credits:
+            credits !== undefined
+              ? credits
+              : cleanMeta.credits ?? target.credits,
           categories: categories.length > 0 ? categories : target.categories,
-          gradeScale: gradeScale && gradeScale.length > 0 ? gradeScale : target.gradeScale,
+          gradeScale:
+            gradeScale && gradeScale.length > 0
+              ? gradeScale
+              : target.gradeScale,
           assignments: [
             ...mappedAssignments,
             ...target.assignments.filter((a) => a.source !== "Syllabus AI"),
@@ -397,7 +702,10 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
           room: cleanMeta.room || "TBA",
           credits: credits || cleanMeta.credits || 3,
           accentColor: cleanMeta.accentColor || "#00205B",
-          gradeScale: gradeScale && gradeScale.length > 0 ? gradeScale : DEFAULT_GRADE_SCALE,
+          gradeScale:
+            gradeScale && gradeScale.length > 0
+              ? gradeScale
+              : DEFAULT_GRADE_SCALE,
           categories:
             categories.length > 0
               ? categories
@@ -417,7 +725,9 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
   const importCalendarEvents = (items: CalendarEventImport[]) => {
     const stamp = Date.now();
     const preview = mergeCalendarEventsIntoCourses(courses, items, stamp);
-    setCourses((prev) => mergeCalendarEventsIntoCourses(prev, items, stamp).nextCourses);
+    setCourses(
+      (prev) => mergeCalendarEventsIntoCourses(prev, items, stamp).nextCourses
+    );
     return { added: preview.added, updated: preview.updated };
   };
 
@@ -454,7 +764,11 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
           if (existingIdx !== undefined) {
             if (existingIdx >= 0) {
               const current = existingAssignments[existingIdx];
-              if (fillMissing && current.pointsEarned === null && item.pointsEarned !== null) {
+              if (
+                fillMissing &&
+                current.pointsEarned === null &&
+                item.pointsEarned !== null
+              ) {
                 existingAssignments[existingIdx] = {
                   ...current,
                   pointsEarned: item.pointsEarned,
@@ -489,7 +803,11 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
 
     const preview = applyMerge(courses);
     setCourses((prev) => applyMerge(prev).nextCourses);
-    return { added: preview.added, skipped: preview.skipped, updated: preview.updated };
+    return {
+      added: preview.added,
+      skipped: preview.skipped,
+      updated: preview.updated,
+    };
   };
 
   const addNewCourse = (courseData: Omit<Course, "id">) => {
@@ -501,7 +819,10 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     setCourses((prev) => [newCourse, ...prev]);
   };
 
-  const updateCourseMetadata = (courseCode: string, updates: CourseMetadataUpdate) => {
+  const updateCourseMetadata = (
+    courseCode: string,
+    updates: CourseMetadataUpdate
+  ) => {
     const target = normalizeCode(courseCode);
     const definedUpdates = Object.fromEntries(
       Object.entries(updates).filter(([, value]) => value !== undefined)
@@ -518,8 +839,12 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
     <BlueberryContext.Provider
       value={{
         user,
+        authLoading,
         login,
+        signUp,
         logout,
+        updateUserProfile,
+        uploadAvatar,
         username,
         setUsername,
         courses,
@@ -541,6 +866,7 @@ export function BlueberryProvider({ children }: { children: React.ReactNode }) {
 
 export function useBlueberry() {
   const context = useContext(BlueberryContext);
-  if (!context) throw new Error("useBlueberry must be used within a BlueberryProvider");
+  if (!context)
+    throw new Error("useBlueberry must be used within a BlueberryProvider");
   return context;
 }

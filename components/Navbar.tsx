@@ -19,6 +19,7 @@ function NavbarContent() {
   const navItems = [
     { label: "Dashboard", href: "/dashboard", matchPrefix: false },
     { label: "Courses", href: firstCourseHref, matchPrefix: true, prefix: "/dashboard/course" },
+    { label: "Accountability", href: "/dashboard/accountability", matchPrefix: true, prefix: "/dashboard/accountability" },
     { label: "Profile", href: "/profile", matchPrefix: true, prefix: "/profile" },
   ];
 
